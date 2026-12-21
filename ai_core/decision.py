@@ -3,14 +3,16 @@ import re
 from jsonschema import Draft202012Validator
 from knowledge_base.briefs import briefs
 from processing.scoped_assessment import CASES, ABSTAIN, mechanism_ledger, GOOD, POOR, IMPROVE
-from processing.methodology import RUBRIC
+from processing.methodology import POLICY, RUBRICS
 from processing.passphrase_policy import ACTIONS, CRITERION, TOPIC, verified_check
 
 
-def task(evidence, knowledge):
-    ledger = mechanism_ledger(evidence)
+def task(evidence, knowledge, *, methodology_version=POLICY):
+    ledger = mechanism_ledger(evidence, methodology_version=methodology_version)
+    rubric = RUBRICS[methodology_version]
     # Keep the advertised profile separate from the optional, bounded policy result.
-    ap = [r for r in ledger["criteria"] if r["criterion"] not in ("Connected security", CRITERION)]
+    ap = [r for r in ledger["criteria"] if r["criterion"] not in ("Connected security", CRITERION)
+          and r["status"] != "INFORMATIONAL"]
     unique = {}
     for item in ap:
         key = (item["criterion"], item["status"], item["observation"], tuple(item["knowledge_refs"]))
@@ -21,7 +23,7 @@ def task(evidence, knowledge):
     cases = ledger["eligible"] + ["unresolved"]
     options = {key:dict(zip(("condition","likelihood","impact","risk"), CASES[key])) for key in cases}
     prompt = dict(scope=ledger["scope"], evidence=ap, coverage=ledger["coverage"],
-                  knowledge=briefs(dict(criteria=ap), knowledge), risk_policy=RUBRIC["risk_levels"],
+                  knowledge=briefs(dict(criteria=ap), knowledge), risk_policy=rubric["risk_levels"],
                   scenarios=options, actions=ledger["recommendations"],
                   output="scenario (key), synthesis (one sentence), priority (exact action), emphasis (one supported perspective)")
     emphases = ["scope limits", "configuration evidence"]
@@ -58,6 +60,9 @@ def grounded_alternatives(ledger, key):
     if key == "pmf_gap":
         return ["The base profile and observed PMF bits differ. Verify the effective profile.",
                 "A management protection mismatch may affect compatible clients if the base profile applies."]
+    if key == "wpa2_no_pmf":
+        return ["The WPA2 profile advertises no PMF capability for robust management frames.",
+                "Modern data encryption does not provide PMF for this advertised WPA2 profile."]
     if key == "legacy_group":
         return ["An obsolete group cipher limits group traffic protection even with a modern pairwise option.",
                 "The group suite is obsolete. Individual client cipher selection remains unknown."]
@@ -70,7 +75,7 @@ def grounded_alternatives(ledger, key):
 
 def supported_text(text, ledger):
     from processing.validate_ai_output import asserts_unobserved
-    facts = " ".join(r["observation"] for r in ledger["criteria"]).casefold()
+    facts = " ".join(r["observation"] for r in ledger["criteria"] if r["status"] != "INFORMATIONAL").casefold()
     if asserts_unobserved(text) or not text.strip() or re.search(
         r"(?i)\b(?:high|medium|low)\s+risk|\brisk (?:is |of )?(?:high|medium|low)|"
         r"\b(?:firmware|password|passphrase|credentials?|pin|attacks?|breach|exploitable|vulnerability|hacked|"
@@ -90,10 +95,10 @@ def supported_text(text, ledger):
     return True
 
 
-def assemble(evidence, knowledge, decision, model):
-    _, spec = task(evidence, knowledge)
+def assemble(evidence, knowledge, decision, model, *, methodology_version=POLICY):
+    _, spec = task(evidence, knowledge, methodology_version=methodology_version)
     Draft202012Validator(spec).validate(decision)
-    ledger = mechanism_ledger(evidence)
+    ledger = mechanism_ledger(evidence, methodology_version=methodology_version)
     key = decision["scenario"]
     condition, likelihood, impact, risk = CASES[key]
     rows = ledger["criteria"]
@@ -101,7 +106,7 @@ def assemble(evidence, knowledge, decision, model):
     concern = {"legacy_group":{"Encryption","Legacy compatibility"},
                "legacy_option":{"Legacy compatibility","Encryption","Protocol"},
                "obsolete_data":{"Encryption"}, "open_link":{"Encryption","Protocol","Authentication"},
-               "pmf_gap":{"PMF"}}.get(key,set())
+               "pmf_gap":{"PMF"}, "wpa2_no_pmf":{"PMF"}}.get(key,set())
     findings = [r for r in rows if r["criterion"] in concern and r["status"] in (POOR,IMPROVE)]
     basis = (positives if risk == "LOW" else findings) or [r for r in rows if r["evidence_refs"]]
     refs = sorted({ref for row in basis for ref in row["evidence_refs"]})
@@ -110,7 +115,7 @@ def assemble(evidence, knowledge, decision, model):
         raise ValueError("Missing evidence for scenario")
     if risk != ABSTAIN and re.search(r"(?i)insufficient evidence|cannot (?:assess|determine)|lacks? reliable evidence",decision["synthesis"]):
         raise ValueError("Unsupported model synthesis")
-    if re.search(r"(?i)\b(?:open_link|legacy_group|legacy_option|protected_link|obsolete_data|pmf_gap)\b|"
+    if re.search(r"(?i)\b(?:open_link|legacy_group|legacy_option|protected_link|obsolete_data|pmf_gap|wpa2_no_pmf)\b|"
                  r"applies without|lacks the required authentication|legacy (?:cipher )?CCMP|"
                  r"(?:WPA2|PSK) (?:is |are )?(?:weak|insecure)|(?:PMF|WPS) is (?:off|on)\b",
                  decision["synthesis"]):
@@ -135,7 +140,11 @@ def assemble(evidence, knowledge, decision, model):
 
 def validate_report(result, evidence, knowledge):
     from ai_core.input import reject_identifiers
-    expected = assemble(evidence, knowledge, result["decision"], result["model"])
+    version = result["methodology_version"]
+    source_version = ((evidence.get("assessment_context") or {}).get("methodology") or {}).get("version")
+    if source_version in RUBRICS and tuple(map(int, version.split("."))) < tuple(map(int, source_version.split("."))):
+        raise ValueError("Archived policy does not apply to this assessment")
+    expected = assemble(evidence, knowledge, result["decision"], result["model"], methodology_version=version)
     if result != expected:
         raise ValueError("Assessment differs from the supported scenario, evidence, coverage or references")
     reject_identifiers(result)

@@ -30,6 +30,6 @@ else
         echo 'Thiếu Qwen, LoRA hoặc thư viện AI. Xem mục Cài AI trong README.md.' >&2
         exit 1
     fi
-    echo 'LukaSec đang mở với AI cục bộ tắt. Có thể nhập tệp hoặc cấu hình AI trong Cài đặt.'
+    echo 'AI cục bộ đang tắt. Bạn có thể quét Wi-Fi hoặc bật AI trong Cài đặt.'
 fi
 exec "$py" app.py

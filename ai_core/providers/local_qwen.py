@@ -19,8 +19,8 @@ TRAINED_FIELDS = {"security_protocol", "wpa_version", "wpa_pairwise_ciphers", "w
                   "akm_suites", "pairwise_ciphers", "group_cipher", "pmf_capable", "pmf_required",
                   "wps_advertisement", "privacy", "rsn_version"}
 SHORT_KNOWLEDGE = {
-    "wifi.pmf": "WPA2 does not require PMF. On WPA2, PMF absent or optional is a hardening recommendation only, with no severity. WPA3-only requires capable and required bits. Transition mode distinguishes capability from requirement.",
-    "wifi.wpa2_personal": "An RSN PSK advertisement is consistent with WPA2-Personal. PSK, CCMP, WPS advertisement, and no PMF do not by themselves justify a risk rating.",
+    "wifi.pmf": "Check advertised WPA2 PMF capability. An explicit false differs from a missing value. WPA3-only requires capable and required bits. Transition mode distinguishes capability from requirement.",
+    "wifi.wpa2_personal": "An RSN PSK advertisement is consistent with WPA2-Personal. Check data ciphers and PMF capability separately. WPS advertisements do not establish risk.",
     "wifi.wpa2_enterprise": "WPA2 PMF is optional. Client trust configuration cannot be inferred from advertisements.",
     "wifi.wpa3_personal": "For a supported WPA3-only profile PMF must be capable and required. State any uncertainty about the profile.",
     "wifi.transition": "PSK and SAE can be offered together. In transition mode PMF capability is expected, requirement may be false.",

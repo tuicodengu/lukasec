@@ -4,23 +4,20 @@ from tkinter import ttk
 
 from gui.design import FONT, INK, TEAL
 from gui.vietnamese import label as vi, observation
-from gui.pages.assessment_summary import has_unrecorded_passphrase
+from gui.pages.assessment_summary import PMF_LABELS, has_unrecorded_passphrase, wps_reading
 from processing.passphrase_policy import CRITERION
 
-# The final column always uses the ledger status. These descriptions explain the
-# existing assessment policy without assigning a new grade or counting passes.
+# Session details stay in the saved evidence and are not graded alongside router settings.
 REQUIREMENTS = {
     "Protocol": "Dùng WPA2, WPA3 hoặc OWE. Không dùng WPA1 hay WEP.",
     "Encryption": "Mã hóa cả dữ liệu riêng và nhóm bằng CCMP hoặc GCMP.",
     "Authentication": "Có xác thực truy cập bằng PSK, SAE hoặc 802.1X.",
     "PMF": "Đối chiếu khả năng hỗ trợ và yêu cầu PMF với chuẩn bảo mật.",
-    "WPS": "Xác minh riêng trạng thái đăng ký bằng mã PIN.",
     "Legacy compatibility": "Không quảng bá WPA1, WEP hoặc TKIP.",
     "Wi-Fi passphrase": "Từ 12 ký tự và không lặp nguyên một mẫu. Chưa kiểm tra việc dùng lại hay rò rỉ.",
-    "Connected security": "Xác minh cơ chế thực tế của phiên kết nối, tách biệt với quảng bá.",
     "Consistency": "Các bản tin của cùng mạng có thông số nhất quán.",
 }
-STATES = {"GOOD": ("Đạt", TEAL), "NEEDS_IMPROVEMENT": ("Cần cải thiện", "#925000"),
+STATES = {"INFORMATIONAL": ("Tham khảo", "#526981"), "GOOD": ("Đạt", TEAL), "NEEDS_IMPROVEMENT": ("Cần cải thiện", "#925000"),
           "POOR": ("Không đạt", "#AD303D"), "UNKNOWN": ("Chưa xác định", "#526981"),
           "NOT_APPLICABLE": ("Không áp dụng", "#526981")}
 
@@ -36,26 +33,38 @@ def criterion_rows(ledger, evidence=None):
                 profiles[ref] = item["observation"]
     for item in ledger["criteria"]:
         name, seen, state = item["criterion"], item["observation"], item["status"]
+        if name == "Connected security":
+            continue
         mode = profiles.get(next(iter(item["evidence_refs"]), ""), "")
         rule = REQUIREMENTS.get(name, "Đối chiếu với dữ liệu đã xác minh.")
         value = observation(seen)
-        if seen.startswith("Conflicting observations"):
+        if name == "WPS":
+            value, rule = wps_reading(ledger, evidence)
+        elif seen.startswith("Conflicting observations"):
             value = "Các bản tin mâu thuẫn."
         elif seen == "No advertisement evidence.":
             value = "Thiếu bản tin quảng bá."
         elif name == "PMF":
-            value = {"capable=true, required=true": "Bắt buộc",
-                     "capable=true, required=false": "Tùy chọn",
-                     "capable=false, required=false": "Không hỗ trợ",
-                     "capable=false, required=true": "Thông số mâu thuẫn"}.get(seen, value)
-            if "Transition" in mode:
-                rule = "Chế độ chuyển tiếp cần hỗ trợ PMF, không bắt buộc cho mọi thiết bị."
+            value = PMF_LABELS.get(seen, value)
+            if state == "INFORMATIONAL":
+                if "unknown" in seen:
+                    value = "Chưa xác minh"
+                rule = "PMF chỉ dùng để tham khảo trong cấu hình này."
+            elif seen == "capable=false, required=true":
+                rule = "Router yêu cầu PMF nhưng không báo hỗ trợ. Kiểm tra lại bản tin và cấu hình router."
+            elif mode in ("WPA2-Personal", "WPA2-Enterprise") and state in ("GOOD", "NEEDS_IMPROVEMENT"):
+                rule = "WPA2 với CCMP/GCMP và PMF tùy chọn hoặc bắt buộc đạt mức Tốt, rủi ro Thấp. Khi router báo không hỗ trợ PMF, mức bảo vệ là Cần cải thiện, rủi ro Trung bình."
+            elif mode in ("WPA2-Personal", "WPA2-Enterprise") and "unknown" in seen:
+                value = "Chưa xác minh"
+                rule = "Cần đọc được khả năng hỗ trợ PMF của router để xếp mức bảo vệ WPA2."
+            elif "unknown" in seen:
+                rule = "Thiếu thông tin về hỗ trợ hoặc yêu cầu PMF. Hãy đánh giá lại đúng điểm truy cập."
+            elif "Transition" in mode and seen == "capable=true, required=true":
+                rule = "Router báo bắt buộc PMF ở chế độ chuyển tiếp. Hãy kiểm tra cấu hình tương thích WPA2."
+            elif "Transition" in mode:
+                rule = "WPA2/WPA3 chuyển tiếp đạt khi router quảng bá PMF tùy chọn. Phiên WPA3 phải dùng PMF."
             elif "WPA3-Personal" in mode or mode == "OWE":
                 rule = "Thiết bị phải dùng PMF."
-            elif "WPA2" in mode:
-                rule = "Với WPA2, nên yêu cầu PMF nếu thiết bị hỗ trợ."
-        elif name == "WPS":
-            value = "Có quảng bá WPS" if seen.startswith("WPS advertised.") else "Chưa xác minh trạng thái WPS."
         elif name == "Protocol" and "Transition" in mode and state == "NEEDS_IMPROVEMENT":
             rule = "Ưu tiên WPA3 khi mọi thiết bị đều hỗ trợ."
         elif name == "Legacy compatibility" and "Transition" in mode and state == "NEEDS_IMPROVEMENT":
@@ -66,11 +75,7 @@ def criterion_rows(ledger, evidence=None):
             rule = "Có xác thực truy cập. Chưa kiểm tra độ mạnh mật khẩu."
         elif name == "Authentication" and "OWE" in seen:
             rule = "OWE có mã hóa nhưng không đáp ứng yêu cầu xác thực danh tính."
-        elif name == "Connected security" and seen.startswith("Verified session."):
-            rule = "Thông số của phiên này chưa đủ để xếp loại bảo mật của mạng."
-        if seen == "Outside the selected acquisition profile.":
-            value = "Không kiểm tra kết nối."
-        elif seen == "No legacy option identified in this sample.":
+        if seen == "No legacy option identified in this sample.":
             value = "Chưa thấy cơ chế cũ."
         elif seen == "Pairwise: unknown. Group: unknown.":
             value = "Chưa rõ bộ mã riêng và nhóm."
@@ -80,7 +85,12 @@ def criterion_rows(ledger, evidence=None):
                 value = f"{pair} (riêng và nhóm)"
         if state == "NOT_APPLICABLE":
             rule = "Ngoài phạm vi của phiên này."
-        rows.append((vi(name), value, rule, state))
+        label = vi(name)
+        if name == "PMF":
+            label = "PMF của router"
+        rows.append((label, value, rule, state))
+    # Keep advisory readings below the graded checks.
+    rows.sort(key=lambda row: 0 if row[-1] != "INFORMATIONAL" else 2 if row[0] == "PMF của router" else 1)
     # Keep the optional session check visible next to authentication on small screens.
     if checked or unrecorded:
         policy = (rows.pop(next(i for i, row in enumerate(rows) if row[0] == vi(CRITERION))) if checked else

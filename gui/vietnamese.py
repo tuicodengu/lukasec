@@ -1,4 +1,5 @@
 """Vietnamese presentation of validated reports. Saved inputs, model text and IDs stay intact."""
+from processing.advertisement_review import ORDER
 from processing.scoped_assessment import LIMITS, UNKNOWNS
 
 LABELS = {
@@ -12,13 +13,15 @@ LABELS = {
     "Check that the passphrase is unique to this network.": "Kiểm tra xem mật khẩu này có được dùng riêng cho mạng Wi-Fi này không.",
     "Verify that the factory default was changed.": "Kiểm tra xem bạn đã đổi mật khẩu Wi-Fi mặc định của thiết bị chưa.",
     "Actual resistance to guessing, reuse and prior exposure": "Khả năng chống đoán, việc dùng lại và lịch sử lộ mật khẩu",
-    "GOOD": "Tốt", "NEEDS_IMPROVEMENT": "Cần cải thiện", "POOR": "Kém",
-    "UNKNOWN": "Chưa xác định", "NOT_APPLICABLE": "Không áp dụng",
+    "EXCELLENT": "Rất tốt", "GOOD": "Tốt", "FAIR": "Khá",
+    "NEEDS_IMPROVEMENT": "Cần cải thiện", "POOR": "Kém",
+    "UNKNOWN": "Chưa xác định", "NOT_APPLICABLE": "Không áp dụng", "INFORMATIONAL": "Tham khảo",
     "LOW": "Thấp", "MEDIUM": "Trung bình", "HIGH": "Cao",
     "SUFFICIENT": "Đầy đủ", "PARTIAL": "Một phần", "INSUFFICIENT": "Chưa đủ",
-    "INSUFFICIENT_EVIDENCE": "Chưa đủ bằng chứng", "NOT_ASSESSED": "Chưa đánh giá",
+    "INSUFFICIENT_EVIDENCE": "Chưa xác định", "NOT_ASSESSED": "Chưa đánh giá",
+    "NO_FINDINGS": "Chưa phát hiện rủi ro",
     "Needs review": "Cần xem lại", "Not assessed": "Chưa đánh giá",
-    "Insufficient Evidence": "Chưa đủ bằng chứng",
+    "Insufficient Evidence": "Chưa xác định",
     "Protocol": "Chuẩn bảo mật", "Encryption": "Mã hóa", "Authentication": "Xác thực",
     "Legacy compatibility": "Tương thích chuẩn cũ", "Connected security": "Bảo mật phiên kết nối",
     "Consistency": "Tính nhất quán", "PMF": "Bảo vệ khung quản lý (PMF)", "WPS": "WPS",
@@ -38,6 +41,9 @@ LABELS = {
     "reachable": "Truy cập được", "blocked": "Bị chặn", "timeout": "Hết thời gian chờ",
     "optional": "Tùy chọn", "required": "Bắt buộc", "unsupported": "Không hỗ trợ",
     "privacy": "Cờ bảo mật", "rsn_version": "Phiên bản RSN", "wpa_version": "Phiên bản WPA",
+    "wireless_capabilities.vht": "khả năng hỗ trợ Wi-Fi 5 (VHT)",
+    "wireless_capabilities.ht": "khả năng hỗ trợ Wi-Fi 4 (HT)",
+    "wireless_capabilities.he": "khả năng hỗ trợ Wi-Fi 6 (HE)",
     "pmf_capable": "Hỗ trợ PMF", "pmf_required": "Bắt buộc dùng PMF",
     "beacon_interval_tu": "Khoảng cách giữa các khung Beacon (TU)", "wps_version": "Phiên bản WPS",
     "wps_state": "Trạng thái WPS", "wps_config_methods": "Phương thức cấu hình WPS",
@@ -52,6 +58,9 @@ LABELS = {
     "wps_advertisement": "Thông tin WPS được quảng bá", "security_protocol": "Giao thức bảo mật",
     "advertised_channel": "Kênh quảng bá", "protocol": "Giao thức", "authentication": "Xác thực",
     "cipher": "Mã hóa", "pmf": "PMF", "akm": "AKM", "stability": "Độ ổn định",
+    "held_during_sample": "Duy trì trong thời gian kiểm tra", "accepted_for_sample": "Kết nối được chấp nhận",
+    "negotiated_security": "bảo mật phiên từ bản tin thụ động", "router_admin_state": "quản trị router",
+    "password_strength": "độ mạnh mật khẩu", "firmware": "phần mềm router",
     "authentication_observed": "Xác thực", "association_request": "Yêu cầu liên kết",
     "association_response": "Phản hồi liên kết", "reassociation_request": "Yêu cầu liên kết lại",
     "reassociation_response": "Phản hồi liên kết lại", "disassociation_observed": "Ngắt liên kết",
@@ -62,6 +71,8 @@ LABELS = {
     "No reliable profile identification.": "Chưa xác định được chuẩn bảo mật.",
     "Outside this profile.": "Không áp dụng cho cấu hình này.",
     "WPS advertised. PIN enrolment unverified.": "Có quảng bá WPS. Chưa xác minh việc đăng ký bằng mã PIN.",
+    "WPS not observed in the sample.": "Không ghi nhận WPS trong các bản tin đã thu.",
+    "WPS information unavailable.": "Thiếu dữ liệu để đọc thông tin WPS.",
     "No verified enrolment state. Absence does not mean disabled.": "Chưa xác minh trạng thái đăng ký WPS. Thiếu thông tin chưa đủ để kết luận WPS đã tắt.",
     "PSK and SAE offered together.": "Hỗ trợ đồng thời PSK và SAE.",
     "No legacy option identified in this sample.": "Chưa thấy cơ chế cũ trong mẫu này.",
@@ -73,6 +84,7 @@ LABELS = {
     "Use authenticated link encryption where access control is required.": "Nếu cần kiểm soát truy cập, hãy dùng Wi-Fi có xác thực và mã hóa.",
     "Review legacy compatibility and retire obsolete options after checking device support.": "Kiểm tra khả năng tương thích của thiết bị trước khi tắt các chuẩn bảo mật cũ.",
     "Verify the effective PMF profile and any exceptions before changing settings.": "Xác minh yêu cầu PMF thực tế và các ngoại lệ trước khi thay đổi cấu hình.",
+    "Enable optional PMF on the router if supported by the deployment.": "Nếu router hỗ trợ, hãy bật PMF ở chế độ tùy chọn để thiết bị cũ vẫn có thể kết nối.",
     "Consider PMF where supported. Optional WPA2 PMF alone is not a high-risk finding.": "Cân nhắc bật PMF nếu thiết bị hỗ trợ. Riêng việc WPA2 không bắt buộc PMF chưa đủ để kết luận rủi ro cao.",
     "Confirm WPS enrolment policy separately and disable unused enrolment methods.": "Kiểm tra cách đăng ký thiết bị qua WPS và tắt những phương thức không dùng.",
     "Review whether older clients still need the PSK compatibility option.": "Kiểm tra xem thiết bị cũ còn cần chế độ tương thích PSK hay không.",
@@ -164,9 +176,14 @@ SCENARIOS = {
         "Cấu hình cơ sở được áp dụng và không có ngoại lệ thay thế.",
         "Thiết bị phụ thuộc vào cấu hình này có thể gặp tình trạng bảo vệ không đúng như dự kiến.",
         "Ảnh hưởng giới hạn ở các khung quản lý cần bảo vệ và khả năng tương thích."),
+    "wpa2_no_pmf": (
+        "Router quảng bá WPA2 với mã hóa dữ liệu hiện đại nhưng không hỗ trợ PMF trong cấu hình này.",
+        "Thiết bị kết nối theo cấu hình WPA2 không hỗ trợ PMF mà router quảng bá.",
+        "Một số khung quản lý, như yêu cầu ngắt kết nối, sẽ thiếu lớp bảo vệ của PMF.",
+        "Kết nối có thể bị gián đoạn. Bản tin quảng bá chưa chứng minh đã xảy ra sự cố."),
     "unresolved": (
-        "Chưa đủ cơ sở chọn một tình huống rủi ro phù hợp.",
-        "Dữ liệu hiện có chưa xác nhận đầy đủ các điều kiện cần đánh giá.",
+        "AI chưa chọn được kịch bản để xếp mức rủi ro.",
+        "AI chưa xác định được điều kiện áp dụng cho phiên này.",
         "Chưa thể ước lượng từ các quan sát hiện có.",
         "Chưa xác định được tác động. Thiếu thông tin không phải là bằng chứng về điểm yếu."),
 }
@@ -181,6 +198,11 @@ def label(value):
     return LABELS.get(text, LABELS.get(text.upper(), text))
 
 
+def risk_label(level):
+    """Only the level goes in the metric. The report explains its source and any gaps."""
+    return label(level) if level in ORDER else "—"
+
+
 def observation(text):
     if text in LABELS:
         return LABELS[text]
@@ -191,8 +213,14 @@ def observation(text):
         return "Các trường mâu thuẫn gồm " + ", ".join(label(v) for v in text.removeprefix("Conflicting fields: ").split(", "))
     if text.startswith("Verified session. "):
         fields = text.removeprefix("Verified session. ").rstrip(".").split(", ")
-        return "Đã xác minh phiên kết nối. " + " · ".join(label(k) + " = " + label(v) for k,v in
-                                                        (item.split("=", 1) for item in fields if "=" in item))
+        readings = []
+        for item in fields:
+            key, _, value = item.partition("=")
+            if key == "pmf":
+                readings.append({"True": "Có dùng PMF", "False": "Không dùng PMF"}.get(value, "PMF chưa xác minh"))
+            elif value:
+                readings.append(("Mã hóa riêng" if key == "cipher" else label(key)) + " " + label(value))
+        return "Đã xác minh phiên kết nối. " + " · ".join(readings)
     for before, after in (("Pairwise: ", "Mã hóa riêng · "), ("Group: ", "Mã hóa nhóm · "),
                           ("WPA data suites: ", "Bộ mã WPA · "), ("Legacy option: ", "Cơ chế cũ · "),
                           ("unknown", "chưa rõ"), ("Traditional Open", "Mạng mở thông thường"),
@@ -291,7 +319,7 @@ LABELS.update({
     "firmware_supported": "Còn được nhà sản xuất hỗ trợ", "security_updates_current": "Đã cập nhật bảo mật đầy đủ",
     "security_update_pending": "Có bản cập nhật bảo mật chưa cài", "guest_enabled": "Đã bật mạng khách",
     "guest_isolation": "Cô lập mạng khách", "client_isolation": "Cô lập thiết bị", "segmentation": "Phân đoạn mạng",
-    "management_exposure": "Truy cập quản trị", "client_isolation_required": "Cần cô lập từng thiết bị",
+    "management_exposure": "Kết nối TCP tới cổng quản trị", "client_isolation_required": "Cần cô lập từng thiết bị",
     "client_isolation_enabled": "Đã bật cô lập thiết bị", "wan_admin_supported": "Hỗ trợ quản trị từ xa",
     "wan_admin_enabled": "Đã bật quản trị từ xa", "wan_admin_needed": "Cần quản trị từ xa",
     "wan_admin_source_restricted": "Chỉ cho phép nguồn truy cập được phê duyệt", "eap_method": "Phương thức EAP",

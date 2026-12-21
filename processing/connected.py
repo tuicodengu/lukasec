@@ -31,6 +31,13 @@ def connected_evidence(raw):
     local = {}
     if link := raw["link"]:
         local["connected_bssid"] = link["bssid"]
+        if diagnostics := raw.get("link_diagnostics"):
+            local["link_diagnostics"] = {
+                key: diagnostics[key] for key, choices in (
+                    ("pmf_source", ("driver", "supplicant", "both", "conflict", "unavailable")),
+                    ("status_access", ("read", "restricted", "unverified", "unavailable")),
+                ) if diagnostics.get(key) in choices
+            }
         summary["connected_security"] = {
             "evidence_id": "connected-link", "source": "local_connection", "bssid_verified": True,
             "authentication": "accepted_for_sample", "protocol": link["protocol"], "akm": link["akm"],
@@ -73,6 +80,11 @@ def connected_evidence(raw):
 def validate_connected(connected):
     verified_check(connected)
     link, network = connected["connected_security"], connected["network_configuration"]
+    if link and (link.get("pmf") is not None or link.get("cipher") is not None):
+        if (connected["outcome"] != "verified" or link.get("bssid_verified") is not True
+                or link.get("stability") != "held_during_sample" or link.get("protocol") == "Open"
+                or link.get("source") != "local_connection" or link.get("authentication") != "accepted_for_sample"):
+            raise ValueError("Negotiated parameters require a verified, stable protected session")
     if (network is not None and link is None or connected["verification"] and network is None
             or (connected["status"] == "completed") != (connected["outcome"] == "verified")
             or connected["status"] == "completed" and (link is None or network is None)

@@ -36,16 +36,16 @@ def test_local_check(value, expected):
     assert check_passphrase(value) == expected
 
 
-def simulated_session(monkeypatch, tmp_path, value):
+def simulated_session(monkeypatch, tmp_path, value, *, row=None, connection=None):
     def capture(adapter, ap, duration, path, cancel, report):
         path.write_bytes(b"test only")
 
     def connect(adapter, ap, request, cancel):
         assert request.take_secret() == value
-        return verified()
+        return verified() if connection is None else deepcopy(connection)
 
     reader = Mock(version="test", unsupported=[])
-    row = synthetic_row(pmfc="True", pmfr="True")
+    row = row or synthetic_row(pmfc="True", pmfr="True")
     row["wlan.fixed.beacon"] = ["100"]
     reader.read.return_value = [row]
     monkeypatch.setattr(workflow.LiveCapture, "run", staticmethod(capture))

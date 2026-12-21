@@ -376,7 +376,7 @@
           "const": "2.0.0"
         },
         "methodology_version": {
-          "const": "2.0.0"
+          "enum": ["2.0.0", "2.1.0", "2.2.0", "2.3.0", "2.4.0"]
         },
         "analysis_status": {
           "const": "completed"
@@ -397,7 +397,9 @@
         },
         "configuration": {
           "enum": [
+            "EXCELLENT",
             "GOOD",
+            "FAIR",
             "NEEDS_IMPROVEMENT",
             "POOR",
             "UNKNOWN"
@@ -429,6 +431,7 @@
               },
               "status": {
                 "enum": [
+                  "INFORMATIONAL",
                   "GOOD",
                   "NEEDS_IMPROVEMENT",
                   "POOR",
@@ -532,6 +535,7 @@
                 "legacy_option",
                 "legacy_group",
                 "pmf_gap",
+                "wpa2_no_pmf",
                 "unresolved"
               ]
             },

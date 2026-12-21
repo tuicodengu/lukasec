@@ -1,4 +1,5 @@
 """Evidence completeness, never a Wi-Fi security rating."""
+from processing.technical_rules import PMF, advisory_pmf, grade_wpa2_capability
 
 
 def evidence_quality(full=None, target_channel=None):
@@ -17,7 +18,11 @@ def evidence_quality(full=None, target_channel=None):
         features = variant["features"]
         fields = ["privacy", "beacon_interval_tu"]
         if features["rsn_version"]["status"] == "known":
-            fields += ["rsn_version", "group_cipher", "pairwise_ciphers", "akm_suites", "pmf_capable", "pmf_required"]
+            fields += ["rsn_version", "group_cipher", "pairwise_ciphers", "akm_suites"]
+            if not advisory_pmf(features):
+                fields.extend(PMF)
+            elif grade_wpa2_capability(features):
+                fields.append("pmf_capable")
         elif features["wpa_version"]["status"] == "known":
             fields += ["wpa_group_cipher", "wpa_pairwise_ciphers", "wpa_akm_suites"]
         elif features["privacy"]["value"] is not False:

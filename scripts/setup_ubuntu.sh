@@ -11,7 +11,7 @@ if [[ ${EUID} == 0 ]]; then
 fi
 if [[ ${1:-} != --check ]]; then
     sudo apt-get update
-    sudo apt-get install -y python3 python3-venv python3-tk python3-gi gir1.2-glib-2.0 tshark iw iproute2 usbutils network-manager pkexec libgomp1
+    sudo apt-get install -y python3 python3-venv python3-tk python3-gi gir1.2-glib-2.0 tshark iw iproute2 usbutils network-manager wpasupplicant pkexec libgomp1
     # No policy granting passwordless elevation is installed.
     sudo install -d -o root -g root -m 0755 /usr/local/lib/secure-wave
     sudo install -o root -g root -m 0644 scripts/linux_monitor_helper.py /usr/local/lib/secure-wave/linux_monitor_helper.py

@@ -2,15 +2,13 @@
 from __future__ import annotations
 import copy
 from gui.vietnamese import label as vi
-import json
 import tkinter as tk
-from tkinter import ttk, messagebox, simpledialog, filedialog
+from tkinter import ttk, messagebox, simpledialog
 from secure_wave.ai.prompt import build_payload, payload_hash
 from secure_wave.ai.provider import ProviderSettings
 from secure_wave.application.presentation import overview, rule_name, value_text, local_time
 from secure_wave.domain.models import identifier
-from secure_wave.normalization.evidence import BOOL_FIELDS, FIELDS, PROTOCOLS, make_evidence, merge, resolve_field, snapshot_for, EvidenceView
-from secure_wave.importers.metadata import preview_file, import_evidence
+from secure_wave.normalization.evidence import BOOL_FIELDS, PROTOCOLS, make_evidence, merge, resolve_field, snapshot_for
 from gui.components import Page, tree, DocumentView, Tooltip, text_dialog, detail_dialog
 
 
@@ -50,7 +48,7 @@ class AssessmentPage(Page):
     def __init__(self,parent,app):
         super().__init__(parent,app,"Đánh giá theo cấu hình đã biết")
         self.analyze_button=self.button("Phân tích mạng",self.analyze)
-        self.button("Nhập tay",self.manual);self.button("Nhập dữ liệu",self.import_data)
+        self.button("Nhập tay",self.manual)
         self.button("Bằng chứng",self.evidence);self.button("Thử lại AI",self.retry_ai)
         self.button("Tạo hồ sơ",self.manual_target)
         options=ttk.Frame(self);options.pack(fill="x",padx=12,pady=7)
@@ -97,7 +95,7 @@ class AssessmentPage(Page):
             self.status.set("Hoàn tất · "+vi(overview(bundle)["result"])+". Đã lưu vào Lịch sử.")
         else:
             self.overview.set([("Sẵn sàng phân tích","title"),("Chọn chế độ nhanh hoặc nâng cao rồi nhấn Phân tích mạng.","body"),
-                ("Hồ sơ chưa có dữ liệu cấu hình. Chọn Nhập tay hoặc Nhập dữ liệu để bổ sung bằng chứng." if not s["evidence"] else "Có thể phân tích ngay. Hãy để trống thông số quản trị chưa xác định.","review"),
+                ("Hồ sơ chưa có dữ liệu cấu hình. Chọn Nhập tay để bổ sung bằng chứng." if not s["evidence"] else "Có thể phân tích ngay. Hãy để trống thông số quản trị chưa xác định.","review"),
                 ("Các quy tắc chạy trên máy. Ứng dụng sẽ hỏi trước khi gửi dữ liệu đến dịch vụ bên ngoài.","body")])
             self.status.set("Bạn có thể bổ sung dữ liệu hoặc phân tích ngay.")
 
@@ -118,7 +116,7 @@ class AssessmentPage(Page):
         if not s or not self.editable():self.refresh();return
         mode="advanced" if self.mode.get() == "Đánh giá nâng cao" else "quick"
         if mode=="quick" and any(e["source_type"]!="automatically_observed" for e in s["evidence"]):
-            if not messagebox.askyesno("Phạm vi đánh giá nhanh","Bỏ dữ liệu nhập tay và dữ liệu từ tệp khỏi lần đánh giá nhanh này? Lịch sử đã lưu vẫn được giữ nguyên.",parent=self):self.refresh();return
+            if not messagebox.askyesno("Phạm vi đánh giá nhanh","Bỏ dữ liệu bổ sung khỏi lần đánh giá nhanh này? Lịch sử đã lưu vẫn được giữ nguyên.",parent=self):self.refresh();return
         s=copy.deepcopy(s);s["assessment_mode"]=mode;s["scope"]["administration"]=mode=="advanced";s["snapshot_id"]=identifier("snapshot")
         if mode=="quick":s["evidence"]=[e for e in s["evidence"] if e["source_type"]=="automatically_observed" and e["information_basis"]=="observed"];s["field_resolutions"]=[]
         self.change_snapshot(s);self.refresh()
@@ -198,8 +196,6 @@ class AssessmentPage(Page):
 
     def manual(self):
         if self.editable() and self.ensure_advanced():ManualDialog(self)
-    def import_data(self):
-        if self.editable() and self.ensure_advanced():ImportDialog(self)
     def evidence(self):
         if self.app.snapshot and self.editable():EvidenceDialog(self)
 
@@ -273,56 +269,6 @@ class ManualDialog(tk.Toplevel):
             if text_dialog(self,"Xác nhận cấu hình tự khai",preview,confirm=True):
                 self.page.change_snapshot(merge(s,additions));self.page.refresh();self.destroy()
         except Exception as exc:messagebox.showerror("Cấu hình không hợp lệ",str(exc),parent=self)
-
-
-class ImportDialog(tk.Toplevel):
-    def __init__(self,page):
-        super().__init__(page);self.title("Nhập dữ liệu cấu hình");self.geometry("1000x600");self.page=page
-        self.protocol("WM_DELETE_WINDOW",self.close)
-        self.panel=Page(self,page.app,"Chọn tệp → Xem trước → Xác nhận mạng → Nhập");self.panel.pack(fill="both",expand=True)
-        self.panel.button("Chọn tệp",self.select_file);self.panel.button("Xác nhận mạng và nhập",self.confirm)
-        self.table=tree(self.panel,["BSSID đã chọn","Thông số","Giá trị","Thời gian ghi nhận","Căn cứ"]);self.rows=[]
-        self.panel.status.set("Chọn tệp CSV, JSON, PCAP hoặc PCAPNG, tối đa 10 MB. Không gửi gói tin gốc cho AI.")
-    def close(self):
-        if self.panel.worker.busy:
-            messagebox.showinfo("Đang nhập dữ liệu","Hãy chờ nhập xong trước khi đóng.",parent=self);return
-        self.destroy()
-    def select_file(self):
-        path=filedialog.askopenfilename(parent=self,filetypes=[("Dữ liệu hoặc bản ghi","*.csv *.json *.pcap *.pcapng")])
-        if not path:return
-        if path.lower().endswith((".pcap", ".pcapng")):
-            app = self.page.app
-            self.destroy()
-            app.show_page("Import & Capture")
-            app._pages["Import & Capture"].open_capture(path)
-            return
-        mapping=None
-        if path.lower().endswith(".csv") and messagebox.askyesno("Ánh xạ cột CSV","Dùng tên cột tùy chỉnh? Chọn Không nếu tệp theo định dạng năm cột chuẩn.",parent=self):
-            mapping={}
-            for name in ("bssid","field_name","value","observed_at","information_basis"):
-                column=simpledialog.askstring("Ánh xạ cột CSV","Cột dữ liệu cho "+vi(name)+":",parent=self)
-                if not column:return
-                mapping[name]=column
-        def done(rows):
-            self.rows=rows;self.table.delete(*self.table.get_children())
-            for i,r in enumerate(rows):self.table.insert("","end",iid=str(i),values=(r["bssid"],vi(r["field_name"]),value_text(r["value"]),local_time(r["observed_at"]),r["information_basis"]))
-            self.panel.status.set(f"Đã kiểm tra {len(rows)} bản ghi. Xác nhận mạng và thời gian trước khi nhập.")
-        self.panel.run(lambda:preview_file(path,mapping),done,stage="Đang kiểm tra và trích xuất thông tin")
-    def confirm(self):
-        if not self.rows or not self.page.editable():return
-        s=self.page.app.snapshot;selected=[r for r in self.rows if r["bssid"]==s["target"]["bssid"]];skipped=len(self.rows)-len(selected)
-        if not selected:messagebox.showwarning("Chưa nhập dữ liệu","Không có bản ghi khớp BSSID đã chọn. Kiểm tra mạng hoặc chọn tệp khác.",parent=self);return
-        text=f"Mạng đã chọn · {s['target']['ssid_display'] or 'Nhập tay hoặc mạng ẩn'}\nBSSID: {s['target']['bssid']}\nBản ghi khớp: {len(selected)}\nBỏ qua bản ghi mạng khác · {skipped}\nThời gian ghi nhận · {local_time(min(r['observed_at'] for r in selected))} đến {local_time(max(r['observed_at'] for r in selected))}\n\nXác nhận mạng này và dữ liệu đã xem trước?"
-        if not text_dialog(self,"Xác nhận mạng",text,confirm=True):return
-        try:
-            evidence=import_evidence(selected,s,confirmed=True);merged=merge(s,evidence);view=EvidenceView(merged)
-            for field in {e["field_name"] for e in evidence}:view.get(field)
-            self.page.change_snapshot(merged);self.page.refresh()
-            detail_dialog(self.page,"Đã nhập xong",[("Tóm tắt dữ liệu đã nhập",[("Bằng chứng đã nhập",len(evidence)),("Mạng đã chọn",s["target"]["ssid_display"] or "Nhập tay hoặc mạng ẩn"),
-                ("Bản ghi khớp",len(selected)),("Bản ghi đã bỏ qua",skipped),("Giá trị còn thiếu",len(view.missing)),("Trường mâu thuẫn",", ".join(vi(f) for f in view.conflicts) or "Không có"),
-                ("Cảnh báo","Cấu hình tự khai chưa được xác minh. Hãy đối chiếu các mục mâu thuẫn. Bằng chứng cũ vẫn giữ nguyên.")])])
-            self.destroy()
-        except Exception as exc:messagebox.showerror("Không thể nhập",str(exc),parent=self)
 
 
 class EvidenceDialog(tk.Toplevel):

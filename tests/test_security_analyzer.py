@@ -24,13 +24,23 @@ def test_wpa2_network_has_no_vulnerabilities_by_default():
     assert assessment.vulnerabilities == ["None detected"]
 
 
-def test_wps_enabled_flags_vulnerability_and_recommendation():
+def test_wps_enabled_only_gives_an_optional_recommendation():
     assessment = analyze_network(
         ssid="HomeNet", bssid="BB:BB:BB:BB:BB:BB", authentication="WPA2", encryption="CCMP",
         wps_enabled=True,
     )
-    assert any("wps" in v.lower() for v in assessment.vulnerabilities)
+    assert assessment.vulnerabilities == ["None detected"]
     assert "Disable WPS if not required." in assessment.recommendations
+
+
+def test_independently_confirmed_unauthorized_wps_enrollment_is_high():
+    assessment = analyze_network(
+        ssid="Demo", bssid="02:00:00:00:00:01", authentication="WPA2", encryption="CCMP",
+        unauthorized_wps_enrollment_confirmed=True,
+    )
+    assert assessment.risk.level == "HIGH"
+    assert any("unauthorized" in v and "WPS" in v for v in assessment.vulnerabilities)
+    assert "Revoke unauthorized access" in assessment.recommendations[0]
 
 
 def test_status_label_matches_risk_level():

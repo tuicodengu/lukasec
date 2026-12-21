@@ -22,7 +22,7 @@ bash cai_dat.sh
 
 Setup chạy từ bất kỳ working directory nào, tự chuyển về repository. Chạy bằng tài khoản desktop thường. Script chỉ dùng sudo để cài gói hệ thống và helper có chủ sở hữu root; tạo `.venv` và cài `requirements.txt` bằng tài khoản thường. Không cài model, driver, kernel, policy cấp quyền không mật khẩu hoặc quyền cho toàn bộ Python/GUI.
 
-Các gói: python3, python3-venv, python3-tk, tshark (kèm dumpcap), iw, iproute2, usbutils, network-manager, pkexec, libgomp1, python3-gi, gir1.2-glib-2.0. Cần Internet để apt/pip hoạt động. Ubuntu 22.04 Python mặc định 3.10 không phải môi trường hỗ trợ của hướng dẫn này; script thông báo phiên bản không phù hợp, không thêm PPA.
+Các gói: python3, python3-venv, python3-tk, tshark (kèm dumpcap), iw, iproute2, usbutils, network-manager, wpasupplicant, pkexec, libgomp1, python3-gi, gir1.2-glib-2.0. Cần Internet để apt/pip hoạt động. Ubuntu 22.04 Python mặc định 3.10 không phải môi trường hỗ trợ của hướng dẫn này; script thông báo phiên bản không phù hợp, không thêm PPA.
 
 ## Quyền capture, thiết lập một lần
 
@@ -55,7 +55,7 @@ Card tích hợp giữ Internet. Tắt tự động kết nối cho profile trê
 
 Kiểm tra trong GUI Adapter Details: USB, VID:PID `2357:010c`, driver thực tế, bands/channels và Monitor Mode capability. Nhãn product/vendor do sysfs cung cấp có thể khác tên thương mại. Ứng dụng không giả định tên `wlan1` và không dựa riêng vào tên TP-Link để xác nhận capability. Card RTL8188EUS này dùng mục tiêu 2.4 GHz; không chọn AP 5/6 GHz.
 
-Nếu không nhận card: kiểm tra cổng USB, `lsusb`, `iw dev`, `iw phy`; không cài driver ngẫu nhiên. Import Capture vẫn dùng được dù live hardware không hoạt động.
+Nếu không nhận card: kiểm tra cổng USB, `lsusb`, `iw dev`, `iw phy`; không cài driver ngẫu nhiên. Khi chưa có USB Wi-Fi, bạn vẫn có thể xem các phiên đã lưu trong **Lịch sử**.
 
 ## Kiểm thử phần mềm trên Ubuntu
 

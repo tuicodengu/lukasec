@@ -7,7 +7,7 @@ from jsonschema import Draft202012Validator
 
 from processing.management import summarize_management
 from processing.connected import CONNECTED_ONLY_VERSION, PASSIVE_UNAVAILABLE, VERSION as CONNECTED_VERSION, validate_connected
-from processing.methodology import ARCHIVED_RUBRIC, RUBRIC, VERSION
+from processing.methodology import ARCHIVED_RUBRIC, RUBRIC, RUBRICS, VERSION
 from processing.technical_rules import technical_rules
 
 CONTRACTS = Path(__file__).resolve().parents[1] / "contracts"
@@ -64,7 +64,9 @@ def validate_ai_input(payload, *, require_context=False):
     connected = evidence.get("connected")
     partial = evidence["assessment_mode"] == "connected_only"
     if context := evidence.get("assessment_context"):
-        if context["methodology"] not in (RUBRIC, ARCHIVED_RUBRIC) or context["technical_checks"] != technical_rules(evidence):
+        rubric = context["methodology"]
+        if (rubric not in (*RUBRICS.values(), ARCHIVED_RUBRIC)
+                or context["technical_checks"] != technical_rules(evidence, methodology_version=rubric["version"])):
             raise ValueError("Assessment context does not match the evidence and versioned policy")
         if (context["acquisition_source"] == "mock") != (evidence["provenance"] == "synthetic"):
             raise ValueError("Acquisition source contradicts provenance")

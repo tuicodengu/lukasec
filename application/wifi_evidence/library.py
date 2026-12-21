@@ -11,12 +11,14 @@ import tempfile
 from jsonschema import ValidationError
 
 from ai_core.analyzer import get_analyzer, is_configured, local_qwen_enabled
-from processing.scoped_assessment import mechanism_ledger, ABSTAIN
+from processing.scoped_assessment import mechanism_ledger, ABSTAIN, CASES
+from processing.methodology import POLICY
 from ai_core.input import validate_ai_input
 from collector.pipeline import anonymize
 from processing.validate_ai_output import validate_ai_output
 from processing.evidence_quality import evidence_quality
-from processing.advertisement_review import review_rating, validate_declarations
+from processing.advertisement_review import ORDER, review_rating, validate_declarations
+from processing.review_coverage import FIELDS
 from .workflow import analyze_saved, write_json
 from .storage import FAILED_DIR, STAGING_DIR
 
@@ -34,6 +36,43 @@ def assessment_mode(manifest, compact):
 
 
 @dataclass(frozen=True)
+class RiskReference:
+    level: str
+    scenario: str | None = None
+    reasons: tuple[str, ...] = ()
+
+
+def risk_reference(report, ledger, evidence, quality):
+    """Keep a rule-based link rating separate from the original AI decision."""
+    if not report:
+        return None
+    eligible = ledger["eligible"]
+    if report["overall_risk"] != ABSTAIN:
+        # Earlier policies rated this same WPA2 offer LOW. Use the verified
+        # advertisement to display today's result without editing the archive.
+        if (report.get("methodology_version") != POLICY and ledger["coverage"] == "SUFFICIENT"
+                and eligible == ["wpa2_no_pmf"] and report["overall_risk"] == "LOW"):
+            return RiskReference(CASES[eligible[0]][-1], scenario=eligible[0])
+        return None
+    if ledger["coverage"] == "SUFFICIENT" and len(eligible) == 1:
+        scenario = eligible[0]
+        return RiskReference(CASES[scenario][-1], scenario=scenario)
+
+    # A missing field (e.g. WPA authentication) does not erase a directly
+    # observed legacy protocol. Do not infer a level from the gap itself.
+    missing = quality.get("missing") or []
+    if (eligible or ledger["coverage"] != "PARTIAL" or quality.get("status") != "PARTIAL_EVIDENCE"
+            or not missing or any(name not in FIELDS for name in missing)
+            or evidence.get("conflicting_evidence") or quality.get("conflict_count")):
+        return None
+    # Router declarations are outside the scope of the advertised link.
+    review = review_rating(evidence, quality=quality)
+    if review.risk in ORDER and review.reasons:
+        return RiskReference(review.risk, reasons=review.reasons)
+    return None
+
+
+@dataclass(frozen=True)
 class AssessmentRecord:
     folder: Path
     identity: str
@@ -47,6 +86,11 @@ class AssessmentRecord:
     risk: str
     mode: str = "Passive"
     headline: str = ""
+    reference: RiskReference | None = None
+
+    @property
+    def displayed_risk(self):
+        return self.reference.level if self.reference else self.risk
 
     @property
     def sort_date(self):
@@ -151,6 +195,7 @@ class AssessmentLibrary:
         result["ledger"] = mechanism_ledger(compact)
         candidate = result["ai_output"] or {}
         result["report"] = candidate if candidate.get("schema_version") == "2.0.0" else None
+        result["risk_reference"] = risk_reference(result["report"], result["ledger"], compact, quality)
         if result["report"]:
             result["ai_status"] = "AI analysis completed"
         return result
@@ -189,6 +234,7 @@ class AssessmentLibrary:
                         data["quality"].get("status", "Unknown"), data["ai_status"],
                         risk,
                         assessment_mode(manifest, data["compact"]), headline,
+                        data["risk_reference"],
                     ))
                 except (OSError, ValueError, KeyError, TypeError, AttributeError):
                     warnings.append(f"Cannot read Assessment in {folder}")

@@ -2,14 +2,15 @@
 
 | Cần sửa | Đọc đâu và luồng liên quan | Kiểm thử |
 |---|---|---|
-| Menu/style | gui/main_window.pygiữ6routes;gui/components.pychứacontrols/DocumentView/Tooltip;gui/workers.pyqueue |test_upgrade_workflow_ui.py;tools/verify_v2.py |
+| Menu/style | `gui/design.py` (NAV), `gui/main_window.py` (PAGE_CLASSES), `gui/components.py`, `gui/workers.py` |test_upgrade_workflow_ui.py;tools/verify_v2.py |
 | AI Settings | gui/pages/settings.pyBasic/Advanced/Fetch/TOML/headers/diagnostics |test_api_v2.py;UI tests |
 | APIwire | src/secure_wave/ai/provider.py:ChatCompletionsAdapter/ResponsesAdaptervàOpenAICompatibleHTTP |test_api_v2.py,test_ai_v02.py |
 | Credentials/TOML | ai/credentials.pysession/CredManager;ai/config_import.pyexplicitfileimport;khôngtìmconfigngoàiworkspace |test_api_v2.py,test_additional_cases_v02.py |
 | Prompt/schema | ai/prompt.pySYSTEM/PROMPT_VERSION/build_payload/validate_response;khônggửirawidentifiers |test_ai_v02.py |
 | Analyze Network | gui/pages/assessment.pyanalyze→application/service.pyassess→preview→analyze_ai;RetryAIgiữID |test_upgrade_workflow_ui.py |
 | Overview/friendlylabels | application/presentation.pyoverview/overall_result/field_label/rule_name;khôngsửarules |presentationtests;PDF tests |
-| Manual/Import | gui/pages/assessment.pyManualDialog/ImportDialog/EvidenceDialog→normalization/evidence.py/importers/metadata.py |test_evidence_import_v02.py |
+| Nhập tay | `gui/pages/assessment.py` (ManualDialog, EvidenceDialog) → `normalization/evidence.py` | test_upgrade_workflow_ui.py |
+| Đánh giá Wi-Fi bằng USB | `gui/pages/scanner.py` → `gui/assessment_dialog.py` → `application/wifi_evidence/workflow.py` | test_upgrade_workflow_ui.py, test_assessment_workflow.py |
 | Wi-Fi scan/details | gui/pages/scanner.py→collectors/scanner.py→native_wifi.py/netsh_scanner.py;PHYmappingđãđốichiếuMicrosoft |test_collectors_v02.py |
 | Rules/risk | src/secure_wave/security/catalog.pyvàassessment.py;vẫncatalogapproved |test_rules_v02.py,test_additional_cases_v02.py |
 | History/Compare | gui/pages/history.pyđọcselectedID;application/presentation.pycomparisonđánhdấuscopechange |test_upgrade_workflow_ui.py |

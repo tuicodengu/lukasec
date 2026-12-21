@@ -14,7 +14,6 @@ class DashboardPage(Page):
     def __init__(self, parent, app):
         super().__init__(parent, app, "Tổng quan")
         self.button("Quét Wi-Fi", lambda: app.show_page("Wi-Fi Scanner"))
-        self.button("Nhập tệp", lambda: app.show_page("Import & Capture"))
         self.button("Xem lịch sử", lambda: app.show_page("Assessment History"))
         cards = ttk.Frame(self)
         cards.pack(fill="x", padx=12, pady=12)

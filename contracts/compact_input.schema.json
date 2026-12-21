@@ -450,7 +450,7 @@
           "additionalProperties": false,
           "properties": {
             "version": {
-              "enum": ["1.1.0", "2.0.0"]
+              "enum": ["1.1.0", "2.0.0", "2.1.0", "2.2.0", "2.3.0", "2.4.0"]
             },
             "dimensions": {
               "type": "array",
@@ -737,10 +737,10 @@
                   ]
                 },
                 "cipher": {
-                  "const": null
+                  "enum": [null, "CCMP-128", "CCMP-256", "GCMP-128", "GCMP-256", "TKIP"]
                 },
                 "pmf": {
-                  "const": null
+                  "type": ["boolean", "null"]
                 },
                 "stability": {
                   "enum": [

@@ -15,7 +15,6 @@ TEAL = "#087A62"
 FONT = "Ubuntu"
 NAV = {
     "Wi-Fi Scanner": "Quét Wi-Fi",
-    "Import & Capture": "Nhập tệp",
     "Assessment Results": "Kết quả",
     "Assessment History": "Lịch sử",
     "Settings": "Cài đặt",
@@ -47,11 +46,6 @@ def icon(kind, color, size=20):
     elif kind == "search":
         draw.ellipse((10, 10, 65, 65), outline=color, width=8)
         line((58, 58), (86, 86))
-    elif kind == "file":
-        line((20, 9), (57, 9), (78, 30), (78, 86), (20, 86), (20, 9))
-        line((55, 9), (55, 32), (78, 32))
-        for y in (50, 66):
-            line((33, y), (64, y))
     return ImageTk.PhotoImage(canvas.resize((size,size),Image.Resampling.LANCZOS))
 
 

@@ -17,6 +17,7 @@ class ConnectedRequest:
     secret: str = field(default="", repr=False)
     checks: tuple[dict, ...] = ()
     allow_passive_fallback: bool = False
+    allow_local_authorization: bool = False
 
     def take_secret(self):
         value = self.secret
@@ -38,7 +39,8 @@ def _connect_usb(adapter, ap, request, cancel):
                            "target": {"ssid": ap.ssid, "bssid": ap.bssid.lower(),
                                       "frequency": int(ap.metadata["frequency_mhz"]),
                                       "methods": ap.metadata.get("connected_methods", [])},
-                           "secret": secret, "checks": request.checks}).encode()
+                           "secret": secret, "checks": request.checks,
+                           "allow_local_authorization": request.allow_local_authorization}).encode()
         process = subprocess.Popen([SYSTEM_PYTHON, "-I", str(WORKER)], stdin=subprocess.PIPE,
                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin"})
     except (KeyError, OSError, ValueError):

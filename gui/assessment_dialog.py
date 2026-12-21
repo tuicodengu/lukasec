@@ -7,6 +7,95 @@ from collector.connected import ConnectedRequest
 from collector.connected_nm import CHECK_TYPES, endpoint, valid_wpa_psk
 
 
+def _password_field(parent):
+    row = ttk.Frame(parent)
+    row.columnconfigure(0, weight=1)
+    entry = ttk.Entry(row, show="*", exportselection=False)
+    entry.grid(row=0, column=0, sticky="ew")
+    show = tk.BooleanVar(row)
+    visibility = ttk.Checkbutton(row, text="Hiện mật khẩu", variable=show,
+                                 command=lambda: entry.configure(show="" if show.get() else "*"))
+    visibility.grid(row=0, column=1, padx=(8, 0))
+    return row, entry, show, visibility
+
+
+def _password_error(ap, value):
+    if not value:
+        return "Nhập mật khẩu của mạng đã chọn."
+    methods = ap.metadata.get("connected_methods", ())
+    if "wpa-psk" in methods and "sae" not in methods and not valid_wpa_psk(value):
+        return "Mật khẩu hoặc khóa WPA/WPA2 chưa đúng định dạng. Vui lòng kiểm tra lại."
+    return ""
+
+
+def _show_modal(parent, window, focus):
+    window.update_idletasks()
+    root = parent.winfo_toplevel()
+    x = max(0, root.winfo_rootx() + (root.winfo_width() - window.winfo_reqwidth()) // 2)
+    y = max(0, root.winfo_rooty() + (root.winfo_height() - window.winfo_reqheight()) // 2)
+    window.geometry(f"+{x}+{y}")
+    window.wait_visibility()
+    window.grab_set()
+    focus.focus_set()
+    parent.wait_window(window)
+
+
+def retry_password_dialog(parent, ap, request, cancelled):
+    """Refill only the active request. No password is returned through the UI event queue."""
+    if cancelled():
+        return False
+    window = tk.Toplevel(parent)
+    window.title("Nhập lại mật khẩu Wi-Fi")
+    window.transient(parent.winfo_toplevel())
+    window.resizable(False, False)
+    frame = ttk.Frame(window, padding=20)
+    frame.pack(fill="both", expand=True)
+    ttk.Label(frame, text=ap.ssid, style="Section.TLabel", wraplength=420).pack(anchor="w")
+    ttk.Label(frame, text=ap.bssid, style="Hint.TLabel").pack(anchor="w", pady=(2, 12))
+    ttk.Label(frame, text="Chưa kết nối được. Hãy kiểm tra và nhập lại mật khẩu Wi-Fi.",
+              wraplength=420).pack(anchor="w")
+    row, entry, _, _ = _password_field(frame)
+    row.pack(fill="x", pady=(10, 4))
+    error = tk.StringVar(frame)
+    ttk.Label(frame, textvariable=error, foreground="#A62932", wraplength=420).pack(anchor="w")
+    buttons = ttk.Frame(frame)
+    buttons.pack(anchor="e", pady=(10, 0))
+    submitted = False
+
+    def close(event=None):
+        entry.delete(0, tk.END)
+        window.destroy()
+
+    def submit(event=None):
+        nonlocal submitted
+        if cancelled():
+            close()
+            return
+        message = _password_error(ap, entry.get())
+        if message:
+            error.set(message)
+            entry.focus_set()
+            return
+        request.secret = entry.get()
+        submitted = True
+        close()
+
+    def check_cancel():
+        if cancelled():
+            close()
+        else:
+            window.after(100, check_cancel)
+
+    ttk.Button(buttons, text="Hủy", command=close).pack(side="left", padx=6)
+    ttk.Button(buttons, text="Kết nối lại", command=submit, style="Accent.TButton").pack(side="left")
+    window.protocol("WM_DELETE_WINDOW", close)
+    window.bind("<Escape>", close)
+    window.bind("<Return>", submit)
+    window.after(100, check_cancel)
+    _show_modal(parent, window, entry)
+    return submitted
+
+
 def assessment_dialog(parent, ap, adapter, duration):
     window = tk.Toplevel(parent)
     window.title("Xác nhận đánh giá Wi-Fi")
@@ -33,15 +122,8 @@ def assessment_dialog(parent, ap, adapter, duration):
     picker.grid(row=4, column=1, sticky="ew", pady=(12, 2))
     secret_label = ttk.Label(frame, text="Mật khẩu")
     secret_label.grid(row=5, column=0, sticky="w")
-    secret_row = ttk.Frame(frame)
+    secret_row, entry, show, visibility = _password_field(frame)
     secret_row.grid(row=5, column=1, sticky="ew", pady=4)
-    secret_row.columnconfigure(0, weight=1)
-    entry = ttk.Entry(secret_row, show="*", exportselection=False)
-    entry.grid(row=0, column=0, sticky="ew")
-    show = tk.BooleanVar(frame)
-    visibility = ttk.Checkbutton(secret_row, text="Hiện mật khẩu", variable=show,
-                                 command=lambda: entry.configure(show="" if show.get() else "*"))
-    visibility.grid(row=0, column=1, padx=6)
     ttk.Label(frame, text="Thời gian thu (giây)").grid(row=6, column=0, sticky="w", padx=(0, 16), pady=4)
     seconds = tk.StringVar(frame, duration)
     ttk.Spinbox(frame, from_=1, to=300, textvariable=seconds, width=7).grid(row=6, column=1, sticky="w")
@@ -49,10 +131,12 @@ def assessment_dialog(parent, ap, adapter, duration):
     notice = tk.StringVar(frame)
     ttk.Label(frame, textvariable=notice, wraplength=520).grid(row=7, column=0, columnspan=2, sticky="w", pady=4)
 
-    allow_passive = tk.BooleanVar(frame, value=True)
-    fallback = ttk.Checkbutton(frame, variable=allow_passive,
-        text="Nếu xác thực thất bại, tiếp tục với dữ liệu thụ động đã thu.")
-    fallback.grid(row=8, column=0, columnspan=2, sticky="w", pady=3)
+    options = ttk.Frame(frame)
+    options.grid(row=8, column=0, columnspan=2, sticky="w", pady=3)
+    local_authorization = tk.BooleanVar(frame, value=False)
+    ttk.Checkbutton(options, variable=local_authorization,
+                    text="Cho phép Ubuntu hỏi quyền đọc trạng thái Wi-Fi nếu bị giới hạn").grid(
+                        row=0, column=0, sticky="w")
     extras = tk.BooleanVar(frame)
     toggle = ttk.Checkbutton(frame, text="Chỉ định các địa chỉ TCP được phép kiểm tra", variable=extras)
     toggle.grid(row=9, column=0, columnspan=2, sticky="w", pady=4)
@@ -63,7 +147,7 @@ def assessment_dialog(parent, ap, adapter, duration):
     rows = []
     access = {"Chưa rõ": "unknown", "Cho phép": "allowed", "Bị chặn": "blocked"}
     checks_vi = {"client_isolation": "Cô lập thiết bị", "guest_isolation": "Cô lập mạng khách",
-                 "segmentation": "Phân đoạn mạng", "management_exposure": "Truy cập quản trị"}
+                 "segmentation": "Phân đoạn mạng", "management_exposure": "Kết nối tới cổng quản trị"}
     for row, kind in enumerate(CHECK_TYPES, 1):
         ttk.Label(table, text=checks_vi.get(kind, kind)).grid(row=row, column=0, sticky="w", padx=(0, 10))
         address, port = ttk.Entry(table, width=22), ttk.Entry(table, width=8)
@@ -94,9 +178,10 @@ def assessment_dialog(parent, ap, adapter, duration):
             else:
                 widget.grid_remove()
         if connected and not unsupported and not is_open:
-            fallback.grid()
+            options.grid()
         else:
-            fallback.grid_remove()
+            options.grid_remove()
+            local_authorization.set(False)
         if not connected:
             extras.set(False)
         if not connected or is_open or unsupported:
@@ -115,10 +200,11 @@ def assessment_dialog(parent, ap, adapter, duration):
         else:
             table.grid_remove()
         notice.set(
-            "Để Qwen phân tích cấu hình quảng bá, chỉ cần chế độ Thụ động. Không cần mật khẩu." if not connected else
+            "Đọc chuẩn bảo mật, phương thức xác thực và mã hóa mà router quảng bá. Không cần mật khẩu." if not connected else
             "Mạng này không hỗ trợ chế độ Có kết nối. Hãy chọn Thụ động." if unsupported else
             "USB sẽ kết nối tạm thời để kiểm tra thêm. Chỉ dùng mạng bạn được phép truy cập." if is_open else
-            "Mật khẩu được kiểm tra trên máy. Khi xác thực thành công, hồ sơ và AI chỉ nhận kết quả kiểm tra, không nhận mật khẩu."
+            "USB dùng mật khẩu Wi-Fi để kết nối tạm thời. LukaSec đọc thông số kết nối trên máy, không đăng nhập router. "
+            "Mật khẩu không được lưu vào hồ sơ hay gửi cho AI."
         )
         error.set("")
 
@@ -144,12 +230,8 @@ def assessment_dialog(parent, ap, adapter, duration):
             if unsupported:
                 error.set("Hãy chọn Thụ động cho mạng ẩn hoặc phương thức xác thực này.")
                 return
-            if not is_open and not entry.get():
-                error.set("Nhập mật khẩu của mạng đã chọn.")
-                return
-            methods = ap.metadata.get("connected_methods", ())
-            if not is_open and "wpa-psk" in methods and "sae" not in methods and not valid_wpa_psk(entry.get()):
-                error.set("Mật khẩu hoặc khóa WPA/WPA2 chưa đúng định dạng. Vui lòng kiểm tra lại.")
+            if not is_open and (message := _password_error(ap, entry.get())):
+                error.set(message)
                 entry.focus_set()
                 return
             checks = []
@@ -165,7 +247,7 @@ def assessment_dialog(parent, ap, adapter, duration):
                     error.set("Hãy nhập địa chỉ IP đơn hướng và cổng TCP hợp lệ cho từng địa chỉ được chọn.")
                     return
             request = ConnectedRequest("" if is_open else entry.get(), tuple(checks),
-                                       allow_passive_fallback=not is_open and allow_passive.get())
+                                       allow_local_authorization=not is_open and local_authorization.get())
         result = value, request
         close()
 
@@ -176,11 +258,5 @@ def assessment_dialog(parent, ap, adapter, duration):
     picker.bind("<<ComboboxSelected>>", refresh)
     toggle.configure(command=refresh)
     refresh()
-    window.update_idletasks()
-    root=parent.winfo_toplevel()
-    window.geometry(f"+{max(0,root.winfo_rootx()+(root.winfo_width()-window.winfo_reqwidth())//2)}+{max(0,root.winfo_rooty()+(root.winfo_height()-window.winfo_reqheight())//2)}")
-    window.wait_visibility()
-    window.grab_set()
-    picker.focus_set()
-    parent.wait_window(window)
+    _show_modal(parent, window, picker)
     return result

@@ -16,9 +16,6 @@ def explanation_seed(review: Review):
     if review.missing:
         return ("Dữ liệu thiếu thông số cần thiết để đánh giá cấu hình. "
                 "Hãy đối chiếu cấu hình trên bộ định tuyến trước khi kết luận.")
-    if any(note.startswith("WIFI-PMF-002") for note in review.notes):
-        return ("WPA2 cho phép chọn có dùng PMF để bảo vệ khung quản lý hay không. "
-                "Nếu thiết bị tương thích, bạn có thể bật PMF trên bộ định tuyến.")
     if any(note.startswith("WIFI-WPS-002") for note in review.notes):
         return ("Mạng quảng bá WPS, nhưng bản tin này không cho biết trạng thái PIN. "
                 "Hãy kiểm tra cài đặt WPS trên bộ định tuyến và tắt nếu không dùng.")

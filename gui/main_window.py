@@ -8,7 +8,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from config.settings import settings
-from gui.design import apply_theme, sidebar, BRAND
+from gui.design import apply_theme, sidebar, BRAND, NAV
 from ai_core.analyzer import get_analyzer, local_qwen_enabled, is_configured
 from application.wifi_evidence.library import AssessmentLibrary
 from application.wifi_evidence.storage import AssessmentStorage
@@ -18,25 +18,17 @@ from gui.pages.assessment import AssessmentPage
 from gui.pages.history import HistoryPage
 from gui.pages.settings import SettingsPage
 from gui.pages.devices import DevicesPage
-from gui.pages.capture_evidence import CaptureEvidencePage
 from secure_wave.application.service import AnalyzerService
 from database.edition_repository import EditionRepository
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
 
-NAV_ITEMS = [
-    "Wi-Fi Scanner",
-    "Import & Capture",
-    "Assessment Results",
-    "Assessment History",
-    "Settings",
-]
+NAV_ITEMS = list(NAV)
 
 PAGE_CLASSES = {
     "Wi-Fi Scanner": WifiNetworksPage,
     "Assessment Results": ResultsPage,
-    "Import & Capture": CaptureEvidencePage,
     "Security Assessment": AssessmentPage,
     "Local Devices": DevicesPage,
     "Assessment History": HistoryPage,
@@ -72,12 +64,11 @@ class MainWindow(tk.Tk):
         self.presentation = start_page == "demo"
         if start_page in {"results", "demo"}:
             self.show_page("Assessment Results")
-        elif platform.system() == "Linux":
-            self.show_page("Wi-Fi Scanner")
-            scanner = self._pages["Wi-Fi Scanner"]
-            self.after_idle(lambda: scanner.load_adapters() if scanner.winfo_exists() else None)
         else:
-            self.show_page("Import & Capture")
+            self.show_page("Wi-Fi Scanner")
+            if platform.system() == "Linux":
+                scanner = self._pages["Wi-Fi Scanner"]
+                self.after_idle(lambda: scanner.load_adapters() if scanner.winfo_exists() else None)
         self.protocol("WM_DELETE_WINDOW", self._close)
 
     def _close(self):
@@ -117,7 +108,8 @@ class MainWindow(tk.Tk):
 
     # -- navigation ------------------------------------------------------------
     def show_page(self, name: str) -> None:
-        name={"WiFi Networks":"Wi-Fi Scanner","History":"Assessment History","Reports":"Assessment History","Data Import":"Import & Capture","Capture Evidence":"Import & Capture"}.get(name,name)
+        name = {"WiFi Networks": "Wi-Fi Scanner", "History": "Assessment History",
+                "Reports": "Assessment History"}.get(name, name)
         if name not in PAGE_CLASSES:
             logger.warning("Unknown page requested: %s", name)
             return

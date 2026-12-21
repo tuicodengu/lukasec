@@ -13,6 +13,8 @@ from application.wifi_evidence.library import AssessmentLibrary
 from application.wifi_evidence.storage import AssessmentStorage
 from collector.connected import ConnectedRequest
 from collector.connected_nm import failed, valid_wpa_psk
+from tests.test_assessment_workflow import AP, USB, offline
+from tests.test_connected_partial import verified
 from tests.wifi_evidence.fixtures import BSSID, synthetic_row
 
 
@@ -78,3 +80,65 @@ def test_passive_after_auth_failure(tmp_path, monkeypatch, outcome, allow, expec
     connect.assert_called_once()
     assert not spec.secret
     assert all("fixture-only-secret" not in p.read_text() for p in tmp_path.rglob("*.json"))
+
+
+def test_password_correction_keeps_capture_and_assesses_only_the_verified_input(offline, monkeypatch, tmp_path, caplog):
+    spec = ConnectedRequest("short-01", allow_local_authorization=True)
+    stages = []
+    sequence = []
+
+    def connect(adapter, target, request, cancel):
+        assert adapter is USB and target is AP and request is spec
+        assert request.allow_local_authorization
+        value = request.take_secret()
+        sequence.append("connect")
+        if len(sequence) == 1:
+            assert value == "short-01"
+            return failed("authentication_unconfirmed")
+        assert value == "fixture-correction-123"
+        return verified()
+
+    def submit():
+        assert spec.secret == ""
+        sequence.append("prompt")
+        spec.secret = "fixture-correction-123"
+        return True
+
+    monkeypatch.setattr(workflow, "connect_usb", connect)
+    result = workflow.assess(USB, AP, threading.Event(), stages.append, root=tmp_path,
+                             connected_request=spec, retry_password=submit)
+    assert sequence == ["connect", "prompt", "connect"]
+    assert stages.count("Preparing Capture") == 1
+    assert spec.secret == "" and len(list(tmp_path.rglob("manifest.json"))) == 1
+    manifest = json.loads((result["folder"] / "manifest.json").read_text())
+    assert manifest["assessment_mode"] == "Connected" and "connection_attempt" not in manifest
+    assert result["compact"]["connected"]["connected_security"]["passphrase_check"] == "basic_checks_met"
+    saved = "".join(p.read_text() for p in tmp_path.rglob("*.json"))
+    for secret in ("short-01", "fixture-correction-123"):
+        assert secret not in saved + caplog.text + str(stages)
+
+
+@pytest.mark.parametrize("answer", [False, "cancel", None])
+def test_dismissing_password_dialog_stops_without_publishing(offline, monkeypatch, tmp_path, answer):
+    spec = ConnectedRequest("wrong-credential", allow_passive_fallback=True)
+    connect = Mock(return_value=failed("authentication_unconfirmed"))
+    prompt = Mock(return_value=answer)
+    monkeypatch.setattr(workflow, "connect_usb", connect)
+    with pytest.raises(InterruptedError):
+        workflow.assess(USB, AP, threading.Event(), lambda _: None, root=tmp_path,
+                        connected_request=spec, retry_password=prompt)
+    prompt.assert_called_once()
+    connect.assert_called_once()
+    assert not spec.secret and not list(tmp_path.rglob("manifest.json"))
+    assert all("wrong-credential" not in p.read_text() for p in tmp_path.rglob("*.json"))
+
+
+@pytest.mark.parametrize("outcome", ["ap_unavailable", "adapter_changed", "profile_read_failed",
+                                     "cleanup_unconfirmed", "ip_configuration_unconfirmed"])
+def test_other_connection_errors_never_request_password(offline, monkeypatch, tmp_path, outcome):
+    prompt = Mock()
+    monkeypatch.setattr(workflow, "connect_usb", Mock(return_value=failed(outcome)))
+    with pytest.raises(ValueError, match=outcome):
+        workflow.assess(USB, AP, threading.Event(), lambda _: None, root=tmp_path,
+                        connected_request=ConnectedRequest("fixture-input"), retry_password=prompt)
+    prompt.assert_not_called()

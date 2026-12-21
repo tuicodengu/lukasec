@@ -6,11 +6,9 @@ original AI response is kept separately for comparison.
 from dataclasses import dataclass
 
 from processing.review_coverage import Coverage, coverage
-from processing.technical_rules import CIPHERS, known, profiles, selectors
+from processing.technical_rules import (DATA_CIPHERS, LEGACY, WPA2, advisory_pmf, grade_wpa2_capability,
+                                        known, legacy_fields, profiles, selectors)
 
-DATA_CIPHERS = tuple(k for k in CIPHERS if k != "group_management_cipher")
-LEGACY = {"TKIP", "WEP40", "WEP104"}
-WPA2 = {"wifi.wpa2_personal", "wifi.wpa2_enterprise"}
 ORDER = {"LOW": 1, "MEDIUM": 2, "HIGH": 3}
 
 
@@ -59,13 +57,6 @@ def pmf_policy(features):
     return "unknown"
 
 
-def legacy_fields(features):
-    fields = [key for key in DATA_CIPHERS if selectors(features, (key,)) & LEGACY]
-    if known(features, "wpa_version") == 1:
-        fields.append("wpa_version")
-    return fields
-
-
 def prompt_context(evidence):
     """Supply per-variant profile facts omitted by the compact LoRA projection."""
     lines = []
@@ -74,8 +65,8 @@ def prompt_context(evidence):
         modes = ", ".join(profiles(f)) or "undetermined"
         pmf = pmf_policy(f)
         facts = [f"Profile indicators: {modes}."]
-        if pmf == "hardening":
-            facts.append("WPA2 PMF is a hardening suggestion only. Do not rate it as a risk.")
+        if advisory_pmf(f):
+            facts.append("For WPA2 with modern data ciphers, distinguish advertised PMF capability, a confirmed lack of capability and an unknown reading.")
         elif pmf == "observed":
             facts.append("The decoded PMF bits meet the project profile check.")
         elif pmf == "required_missing":
@@ -156,12 +147,17 @@ def review_rating(evidence, output=None, *, quality=None, declarations=None):
         f = variant["features"]
         modes = set(profiles(f))
         names.extend(MODE_NAMES[x] for x in sorted(modes) if x in MODE_NAMES)
+        current = modes - {"wifi.wpa", "wifi.wep"}
+        pair = selectors(f, ("pairwise_ciphers",))
+        modern_option = (known(f, "privacy") is True and known(f, "rsn_version") == 1
+                         and len(current) == 1 and bool(pair & MODERN))
+        legacy_level = "MEDIUM" if modern_option else "HIGH"
         if "wifi.wpa" in modes:
-            finding("WIFI-PROT-002", "HIGH", "Điểm truy cập còn quảng bá giao thức cũ WPA1.",
+            finding("WIFI-PROT-002", legacy_level, "Điểm truy cập còn quảng bá giao thức cũ WPA1.",
                     "Kiểm tra khả năng tương thích của thiết bị trước khi tắt WPA1 trên bộ định tuyến.")
         legacy = sorted(selectors(f, DATA_CIPHERS) & LEGACY)
         if legacy:
-            finding("WIFI-ENC-001", "HIGH", "Bản tin có bộ mã hóa dữ liệu cũ " + ", ".join(legacy) + ".",
+            finding("WIFI-ENC-001", legacy_level, "Bản tin có bộ mã hóa dữ liệu cũ " + ", ".join(legacy) + ".",
                     "Kiểm tra cấu hình mã hóa và loại bỏ các bộ mã hóa cũ nếu thiết bị hỗ trợ.")
         if "wifi.open" in modes:
             # Privacy=false alone is insufficient if protocol fields are damaged or unavailable.
@@ -177,7 +173,6 @@ def review_rating(evidence, output=None, *, quality=None, declarations=None):
             continue
         if known(f, "privacy") is not True or known(f, "rsn_version") != 1:
             incomplete["protocol"] = "Chưa xác định đầy đủ giao thức bảo vệ liên kết."
-        current = modes - {"wifi.wpa", "wifi.wep"}
         akm = selectors(f, ("akm_suites",))
         if (len(current) != 1 or not current <= (WPA2 | {"wifi.wpa3_personal", "wifi.transition", "wifi.owe"})
                 or not akm or "unknown" in akm):
@@ -188,14 +183,18 @@ def review_rating(evidence, output=None, *, quality=None, declarations=None):
                 incomplete[field] = "Thiếu thông tin đáng tin cậy về " + title + "."
         policy = pmf_policy(f)
         if policy == "required_missing" and not pmf_conflict and "unknown" not in akm:
-            finding("WIFI-PMF-001", "HIGH", "Các bit PMF không đáp ứng yêu cầu của chế độ đã nhận diện.",
+            finding("WIFI-PMF-001", "MEDIUM", "Các bit PMF không đáp ứng yêu cầu của chế độ đã nhận diện.",
                     "Đối chiếu cấu hình bảo vệ khung quản lý với chế độ WPA3 đang sử dụng.")
-        elif policy == "hardening" and not pmf_conflict:
-            guidance.append("PMF")
-            observed = "PMF ở chế độ tùy chọn." if known(f, "pmf_capable") else "Bản tin không ghi nhận hỗ trợ PMF."
-            notes.append("WIFI-PMF-002 · " + observed + " Theo tiêu chí WPA2 của đồ án, đây là điểm có thể cải thiện.")
-            actions.append("Nếu các thiết bị tương thích, bạn có thể bật PMF để bảo vệ khung quản lý.")
-        elif policy == "unknown" and current != {"wifi.owe"}:
+        elif grade_wpa2_capability(f) and advisory_pmf(f):
+            capable = known(f, "pmf_capable")
+            if capable is None:
+                incomplete["pmf"] = "Chưa xác minh được khả năng hỗ trợ PMF của router."
+            elif (capable is False and not pmf_conflict and modern_option
+                  and selectors(f, ("group_cipher",)) and selectors(f, DATA_CIPHERS) <= MODERN
+                  and "unknown" not in akm):
+                finding("WIFI-PMF-002", "MEDIUM", "Router quảng bá WPA2 nhưng không hỗ trợ PMF trong cấu hình này.",
+                        "Cân nhắc bật PMF tùy chọn nếu router hỗ trợ.")
+        elif policy == "unknown" and current != {"wifi.owe"} and not advisory_pmf(f):
             incomplete["pmf"] = "Chưa đủ thông tin nhất quán để đối chiếu yêu cầu PMF."
         if known(f, "wps_advertisement") is True:
             notes.append("WIFI-WPS-002 · Có quảng bá WPS. Bản tin không xác nhận trạng thái mã PIN.")

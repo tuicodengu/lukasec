@@ -2,9 +2,9 @@
 
 ## Giới thiệu trang Quét Wi-Fi
 
-[Trang Quét Wi-Fi](assets/assessment-v2/scanner-wide.png) đặt các nút thiết bị trên cùng một hàng. Khi chưa có dữ liệu, phần giữa màn hình hướng dẫn thao tác tiếp theo. Khi có kết quả, ô tìm kiếm lọc theo tên hoặc BSSID. Số bên cạnh **Danh sách mạng** cho biết số dòng đang hiển thị trên tổng số dòng khi lọc.
+[Trang Quét Wi-Fi](assets/assessment-v2/scanner-empty.png) đặt các nút thiết bị trên cùng một hàng. Khi chưa có dữ liệu, phần giữa màn hình hướng dẫn thao tác tiếp theo. Khi có kết quả, ô tìm kiếm lọc theo tên hoặc BSSID. Số bên cạnh **Danh sách mạng** cho biết số dòng đang hiển thị trên tổng số dòng khi lọc.
 
-[Ảnh danh sách sáu mạng](assets/assessment-v2/scanlist.png) dùng dữ liệu mô phỏng để minh họa bố cục. Khi chọn một hàng, thanh bên dưới hiển thị tên mạng, **Chi tiết** và **Bắt đầu phân tích** nếu đã bật Qwen.
+Khi [chọn mạng trong danh sách](assets/assessment-v2/scanner-selected.png), bạn có thể nhấn **Chi tiết** hoặc **Bắt đầu đánh giá**. Nếu đã bật Qwen, nút **Bắt đầu đánh giá** đổi thành **Bắt đầu phân tích**. Ảnh minh họa dùng dữ liệu mô phỏng.
 
 ## Mở lại phiên đánh giá
 
@@ -14,7 +14,7 @@ Mở [Cài đặt → AI và lưu trữ](assets/assessment-v2/settings.png) đ�
 
 ## Trình bày một kết quả
 
-Vào **Nhập tệp → Chọn tệp**, chọn mạng nếu tệp có nhiều mạng rồi nhấn **Phân tích bằng AI**. Trong **Kết luận**, nêu mức bảo vệ và mức rủi ro trong phạm vi liên kết Wi-Fi. **Dữ liệu đánh giá** cho biết liệu thông tin đã thu có đủ cho phạm vi đó hay chưa.
+Chọn một phiên đã phân tích trong **Lịch sử** rồi nhấn **Xem kết quả**. Trong **Kết luận**, nêu mức bảo vệ và mức rủi ro trong phạm vi liên kết Wi-Fi. **Dữ liệu đánh giá** cho biết liệu thông tin đã thu có đủ cho phạm vi đó hay chưa.
 
 - Đọc **Bảo mật liên kết** để nêu chuẩn bảo mật, cách xác thực và bộ mã của chính mạng đang xem. Ví dụ, một hồ sơ WPA2-Personal ghi nhận khóa dùng chung (PSK) và CCMP-128 cho cả dữ liệu riêng lẫn dữ liệu nhóm.
 - Đọc **Điểm hạn chế** theo từng cơ chế. Nếu mạng không hỗ trợ PMF, thiết bị không thể dùng PMF để xác minh nguồn gửi yêu cầu ngắt kết nối. Điều này chưa chứng minh mạng đang bị tấn công. Xem [tài liệu của Cisco về các khung quản lý được PMF bảo vệ](https://www.cisco.com/c/en/us/support/docs/wireless-mobility/wireless-lan-wlan/212576-configure-802-11w-management-frame-prote.html).
@@ -25,7 +25,7 @@ Vào **Nhập tệp → Chọn tệp**, chọn mạng nếu tệp có nhiều m�
 
 ## Trình bày mạng mở và mạng có mật khẩu
 
-Dùng `bash Chay_Qwen_Ubuntu.sh --demo` để mở kết quả đã lưu với tên mạng được ẩn ở tiêu đề. Nếu chưa có phiên, hãy nhập tệp được phép sử dụng. Khi trình chiếu, lưu ý Lịch sử và tệp hồ sơ vẫn có thể chứa thông tin nhận dạng.
+Dùng `bash chay.sh --demo` để mở kết quả đã lưu với tên mạng được ẩn ở tiêu đề. Nếu chưa có phiên, hãy vào **Quét Wi-Fi** để đánh giá một mạng bạn được phép kiểm tra. Khi trình chiếu, lưu ý Lịch sử và tệp hồ sơ vẫn có thể chứa thông tin nhận dạng.
 
 Mở lần lượt hai hồ sơ trong **Lịch sử → Xem kết quả**. Đối chiếu chuẩn bảo mật, mã hóa và xác thực. Mạng mở thông thường thiếu mã hóa Wi-Fi. Mạng WPA2-Personal có thể dùng PSK và CCMP, nhưng công cụ chưa xác minh độ mạnh của mật khẩu. OWE có mã hóa dù không yêu cầu mật khẩu. Chỉ gọi là trước và sau thay đổi nếu kiểm chứng được hai phiên thuộc cùng thiết bị.
 
@@ -34,8 +34,8 @@ Mở lần lượt hai hồ sơ trong **Lịch sử → Xem kết quả**. Đố
 | Tình huống | Dữ liệu sử dụng | Trình bày trên Kết quả phân tích |
 |---|---|---|
 | Bảo vệ kém | Open đã xác định từ hồ sơ được phép hoặc mẫu thử open | Protocol và Encryption POOR. HIGH xét dữ liệu nhạy cảm chỉ dựa vào lớp liên kết. Không khẳng định ứng dụng mất mã hóa. |
-| Cần cải thiện | Hồ sơ WPA2, CCMP, hai bit PMF false hoặc mẫu thử pmf_off | NEEDS_IMPROVEMENT có thể đi cùng LOW. PMF là khuyến nghị theo khả năng tương thích. Nếu quảng bá WPS, PIN vẫn chưa rõ. |
-| Cấu hình tốt | Fixture sae hoặc wpa2_ccmp với cả hai bit PMF true. Không có mẫu GOOD trong tập thật đã đo. | GOOD và LOW trong giả định đã nêu. Dữ liệu đánh giá chỉ đầy đủ trong phạm vi liên kết. Mức độ đầy đủ khi xét toàn mạng còn PARTIAL. |
+| Cần cải thiện | WPA2, CCMP, hai bit PMF false hoặc mẫu thử pmf_off | Mức bảo vệ Cần cải thiện và rủi ro Trung bình. Router báo không hỗ trợ PMF. Thông tin WPS không ảnh hưởng kết quả này. |
+| So sánh ba cấu hình | Các mẫu wpa2_ccmp, transition và sae | WPA2 có PMF và WPA2/WPA3 chuyển tiếp với PMF tùy chọn đạt Tốt. WPA3-SAE với PMF bắt buộc đạt Rất tốt. Cả ba có cùng mức rủi ro Thấp. |
 | Thiếu hoặc mâu thuẫn | Phiên chỉ kết nối trong thư viện, hoặc mẫu thử missing/conflict | Phân biệt hồ sơ không được gửi AI với báo cáo hợp lệ kết luận INSUFFICIENT_EVIDENCE. Chỉ ra trường còn thiếu hoặc ID mâu thuẫn. |
 | Trước và sau | Hai phiên có biên bản thay đổi cùng bộ định tuyến, hoặc hai mẫu thử open và wpa2_ccmp ghi rõ mô phỏng | Đối chiếu privacy, RSN, AKM, bộ mã, PMF, sau đó mới xem risk và giả định. Nếu chỉ có hai mạng khác nhau, trình bày là so sánh hai cấu hình. |
 
@@ -50,4 +50,4 @@ Dùng [hướng dẫn](AI_INTEGRATION_GUIDE.md) để chạy `tools/evaluate_ass
 
 ## Ảnh minh họa từ giao diện thực
 
-[Nhập tệp có ba mạng](assets/assessment-v2/import.png) dùng dữ liệu mô phỏng. Đã ẩn tiêu đề phiên và định danh mạng. Xem [kết luận cho WPA2](assets/assessment-v2/low.png), [bảng tiêu chí](assets/assessment-v2/criteria.png), [số liệu mạng](assets/assessment-v2/figures.png), [tùy chọn WPA1 cùng CCMP](assets/assessment-v2/medium.png) và [chỉ có kết nối, chưa chạy AI](assets/assessment-v2/connected-only.png).
+Xem [kết luận cho WPA2](assets/assessment-v2/low.png), [bảng tiêu chí](assets/assessment-v2/criteria.png), [số liệu mạng](assets/assessment-v2/figures.png), [tùy chọn WPA1 cùng CCMP](assets/assessment-v2/medium.png) và [chỉ có kết nối, chưa chạy AI](assets/assessment-v2/connected-only.png).

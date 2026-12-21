@@ -4,6 +4,14 @@
 
 Mốc HEAD là `0e00d1a88b6e674cba0b83c8e6937b4b86a62f35` trên `feature/advanced-passive`. Working tree đã có Level 2 và bản sửa staging/capture rỗng. Tiếp tục phát triển ngay trên working tree đó.
 
+## Đọc trạng thái bảo mật của phiên USB trên Ubuntu
+
+Trong chế độ **Có kết nối**, sau khi NetworkManager xác nhận thiết bị và điểm truy cập, LukaSec đọc cờ MFP của đúng thiết bị và BSSID bằng `iw`. Công cụ cũng đọc `STATUS` của wpa_supplicant, đối chiếu BSSID và tần số nếu có, yêu cầu trạng thái `COMPLETED` rồi mới lấy phương thức xác thực và mã hóa riêng. Xem [cờ MFP của Linux](https://cdn.kernel.org/doc/html/latest/driver-api/80211/mac80211-advanced.html) và [giao diện trạng thái của wpa_supplicant](https://www.w1.fi/wpa_supplicant/devel/ctrl_iface_page.html).
+
+PMF của phiên lấy từ cờ MFP hoặc trạng thái PMF do wpa_supplicant báo. Trạng thái hoạt động từ wpa_supplicant cần có bộ mã quản lý nhóm được nhận diện. Nếu hai nguồn mâu thuẫn hoặc thiếu thông tin xác nhận, giá trị PMF để trống. Không lấy các bit MFPC và MFPR trong bản tin quảng bá để điền vào phiên USB. Mức rủi ro vẫn xét cấu hình quảng bá, độc lập với thông tin phiên.
+
+Mặc định tiến trình dùng quyền thông thường. Khi người dùng bật tùy chọn hỏi quyền và không thể đọc socket do quyền truy cập, Polkit có thể yêu cầu xác thực cục bộ để chạy riêng lệnh đọc trạng thái của USB. Các lệnh đọc trạng thái không nhận mật khẩu và không đăng nhập router. Mã nguồn dữ liệu và lý do thiếu thông tin được lưu cục bộ trong `link_diagnostics`. Bản xuất ẩn danh loại bỏ phần cục bộ. Dữ liệu rút gọn chỉ nhận mã hóa trong danh sách cho phép và PMF dạng đúng, sai hoặc trống. Những phần dưới đây mô tả các mốc triển khai trước khi bổ sung tính năng này.
+
 ## Luồng sử dụng và lưu trữ
 
 Hộp thoại **Start Assessment** hiển thị AP, BSSID, Security, USB, mode, thời lượng và xác nhận quyền. **Passive Assessment** chạy Level 2. **Connected Assessment** sử dụng cùng lượt Passive trước, sau khi helper xác nhận USB trở về Managed mới thử kết nối. Phần Password được bật khi cần. Mạng Open hỗ trợ không mật khẩu. Connected hiện chỉ hỗ trợ SSID hiển thị, Open và WPA/WPA2/WPA3 Personal mà NetworkManager/driver có thể cấu hình. Enterprise, WEP, OWE và các phương thức khác báo chưa hỗ trợ.

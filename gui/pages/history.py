@@ -6,8 +6,8 @@ import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 from application.wifi_evidence.library import export_assessment
 from gui.folders import open_folder
-from gui.vietnamese import label as vi
-from processing.advertisement_review import LABELS, ORDER
+from gui.vietnamese import label as vi, risk_label
+from processing.advertisement_review import ORDER
 from secure_wave.application.presentation import comparison, local_time, field_label, value_text
 from core.edition_reports import export_report
 from secure_wave.domain.models import AccessPoint
@@ -29,8 +29,9 @@ def _timestamp(value):
 HISTORY_FILTERS = {
     "Cần xem lại": lambda row: row.headline == "Needs review",
     "Chưa đánh giá": lambda row: row.headline == "Not assessed",
-    "Chưa đủ bằng chứng": lambda row: row.headline == "Insufficient Evidence",
-    "Đã xếp mức": lambda row: row.risk in ORDER,
+    "Chưa xếp mức": lambda row: row.headline == "Insufficient Evidence" and not row.reference,
+    "Theo tiêu chí LukaSec": lambda row: bool(row.reference),
+    "Đã xếp mức": lambda row: row.displayed_risk in ORDER,
     "Đủ dữ liệu": lambda row: row.quality == "EVIDENCE_READY",
     "Dữ liệu một phần": lambda row: row.quality == "PARTIAL_EVIDENCE",
     "Không có dữ liệu": lambda row: row.quality == "NO_EVIDENCE",
@@ -111,7 +112,7 @@ class HistoryPage(WorkspacePage):
         columns = ("Tên Wi-Fi", "Thời gian", "Chế độ", "Chuẩn bảo mật", "Nguồn", "Số khung",
                    "Dữ liệu", "Phân tích AI", "Mức rủi ro")
         visible = ("Tên Wi-Fi", "Thời gian", "Chế độ", "Số khung", "Phân tích AI", "Mức rủi ro")
-        self.capture_table = history_table(parent, columns, (124, 147, 86, 80, 106, 144), display=visible)
+        self.capture_table = history_table(parent, columns, (124, 147, 86, 80, 106, 168), display=visible)
         self.capture_table.bind("<Double-1>", lambda _: self.view_capture())
         self.capture_table.bind("<Return>", lambda _: self.view_capture())
         self.capture_table.bind("<<TreeviewSelect>>", self._capture_selection)
@@ -136,7 +137,7 @@ class HistoryPage(WorkspacePage):
         self.filter = tk.StringVar(value="Tất cả")
         self.risk_filters = {"Tất cả":"", "Rủi ro cao":"High Risk", "Rủi ro trung bình":"Medium Risk",
                              "Rủi ro thấp":"Low Risk", "Chưa phát hiện rủi ro":"No Risk Findings Detected",
-                             "Chưa đủ bằng chứng":"Insufficient Evidence"}
+                             vi("Insufficient Evidence"):"Insufficient Evidence"}
         self._filters(parent, self.query, self.filter, list(self.risk_filters), "Tên Wi-Fi hoặc BSSID",
                       self._render_legacy)
         bar = self._footer(parent)
@@ -199,7 +200,7 @@ class HistoryPage(WorkspacePage):
 
         def fields(row):
             return (row.name.casefold(), row.sort_date, row.mode.casefold(), row.protocol.casefold(), row.source.casefold(),
-                    row.frames, row.quality, row.ai_status.casefold(), ORDER.get(row.risk, 0 if row.risk == "NO_FINDINGS" else -1))
+                    row.frames, row.quality, row.ai_status.casefold(), ORDER.get(row.displayed_risk, -1))
 
         column, descending = self.capture_sort
         for row in sorted(self.records, key=lambda row: fields(row)[column], reverse=descending):
@@ -214,10 +215,12 @@ class HistoryPage(WorkspacePage):
             self.capture_rows[key] = row
             status={"AI analysis completed":"Hoàn tất","AI Input Ready":"Sẵn sàng","AI Model Not Configured":"Chưa chạy",
                     "AI cancelled":"Đã hủy"}.get(row.ai_status,"Cần kiểm tra")
-            risk = row.headline or LABELS.get(row.risk, "Insufficient evidence")
+            if row.headline == "Insufficient Evidence":
+                status = "Chưa kết luận"
+            risk = risk_label(row.displayed_risk)
             stripe = ("stripe",) if len(self.capture_rows) % 2 == 0 else ()
             table.insert("", "end", iid=key, tags=stripe, values=(row.name, _timestamp(row.date), vi(row.mode),
-                         row.protocol, vi(row.source), row.frames, vi(row.quality), status, vi(risk)))
+                         row.protocol, vi(row.source), row.frames, vi(row.quality), status, risk))
         if selected and selected[0] in self.capture_rows:
             table.selection_set(selected[0])
         count = len(self.capture_rows)

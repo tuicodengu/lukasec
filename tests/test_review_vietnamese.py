@@ -10,6 +10,7 @@ from application.wifi_evidence.storage import AssessmentStorage
 
 
 def ready(**kwargs):
+    kwargs.setdefault("pmf", (True, False))
     data = evidence(**kwargs)
     data["assessment_context"] = {"evidence_quality": "EVIDENCE_READY"}
     data["advertised_security"][0]["features"].update(
@@ -30,18 +31,20 @@ def test_model_suggestion_cannot_override_project_rules(settings, expected):
         review = review_rating(ev, output, declarations=settings)
         assert review.risk == expected and len(review.declared) == len(settings)
         assert not review.missing
-        assert review_rating(ready(wpa=1), output, declarations=settings).risk == "HIGH"
+        assert review_rating(ready(wpa=1), output, declarations=settings).risk == "MEDIUM"
 
 
 def test_ambiguity_and_missing_data():
     ev = ready()
     ev["conflicting_evidence"] = [{"field": "features.pmf_required"}]
-    for data in (ev, ready(pmf=(None, None)), ready(akm=("unknown",)), ready(cipher="unknown"), {}):
+    assert review_rating(ready(pmf=(None, None))).risk == "INSUFFICIENT_EVIDENCE"
+    assert review_rating(ready(pmf=(False, False))).risk == "MEDIUM"
+    for data in (ev, ready(akm=("SAE",), pmf=(None, None)), ready(akm=("unknown",)), ready(cipher="unknown"), {}):
         review = review_rating(data)
         assert review.risk == "INSUFFICIENT_EVIDENCE" and review.missing
     for extra in ({"missing": ["channel"]}, {"target_observed": False}, {"status": "PARTIAL_EVIDENCE"}):
         assert review_rating(ready(), quality=extra).risk == "INSUFFICIENT_EVIDENCE"
-    assert review_rating(ready(akm=("SAE",), pmf=(True, False))).risk == "HIGH"
+    assert review_rating(ready(akm=("SAE",), pmf=(True, False))).risk == "MEDIUM"
 
 
 @pytest.mark.parametrize("values", [{"password": "test"}, {"admin_transport": "other"},
@@ -74,4 +77,4 @@ def test_vietnamese_explanation_checks_terms_and_added_claims():
     assert "private-identifier" not in seed
     assert usable_explanation(seed, seed)
     for bad in ("mật khẩu", "an toàn", "123", "WPA3", "tắt"):
-        assert not usable_explanation(seed, seed.replace("bật", bad))
+        assert not usable_explanation(seed, seed.replace("duy trì", bad))

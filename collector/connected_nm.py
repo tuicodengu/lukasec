@@ -24,10 +24,116 @@ SUPPLICANT = "fi.w1.wpa_supplicant1"
 CHECK_TYPES = ("client_isolation", "guest_isolation", "segmentation", "management_exposure")
 CHECK_POLICIES = ("allowed", "blocked", "unknown")
 OPTIONS = {"persist": ("s", "volatile"), "bind-activation": ("s", "dbus-client")}
+AUTH_MODES = {
+    "WPA2-PSK": ("RSN", "PSK"), "WPA-PSK": ("WPA", "PSK"),
+    "WPA2-PSK-SHA256": ("RSN", "PSK-SHA256"), "FT-PSK": ("RSN", "FT-PSK"),
+    "SAE": ("RSN", "SAE"), "FT-SAE": ("RSN", "FT-SAE"), "OPEN": ("Open", None),
+}
+PAIRWISE = {"CCMP": "CCMP-128", "CCMP-128": "CCMP-128", "CCMP-256": "CCMP-256",
+            "GCMP": "GCMP-128", "GCMP-128": "GCMP-128", "GCMP-256": "GCMP-256", "TKIP": "TKIP"}
 
 
 class Unavailable(Exception):
     """Only fixed outcome codes leave the worker."""
+
+
+def _local_output(argv, cancelled, timeout=2):
+    """Read local status only. Do not pass worker stdin or log raw command output."""
+    if cancelled():
+        raise InterruptedError
+    try:
+        with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}) as child:
+            deadline = time.monotonic() + timeout
+            while True:
+                if cancelled() or time.monotonic() >= deadline:
+                    child.kill()
+                    if cancelled():
+                        raise InterruptedError
+                    return ""
+                try:
+                    output, _ = child.communicate(timeout=0.2)
+                except subprocess.TimeoutExpired:
+                    continue
+                return output.decode("utf-8", "replace") if not child.returncode else ""
+    except InterruptedError:
+        raise
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def station_pmf(text, interface, bssid):
+    """Use the driver's station flag for this AP, never a scan capability."""
+    lines = text.strip().splitlines()
+    if not lines or lines[0].lower() != f"station {bssid} (on {interface})".lower():
+        return None
+    fields = {}
+    for line in lines[1:]:
+        if line.lstrip().startswith("Station "):
+            return None
+        name, _, value = line.strip().partition(":")
+        if name in ("authorized", "associated", "MFP"):
+            if name in fields:
+                return None
+            fields[name] = value.strip()
+    if any(fields.get(key, "yes") != "yes" for key in ("authorized", "associated")):
+        return None
+    return {"yes": True, "no": False}.get(fields.get("MFP"))
+
+
+def supplicant_status(text, target):
+    """Only STATUS for a completed association can substantiate negotiated values."""
+    fields = {}
+    for line in text.splitlines():
+        key, _, value = line.partition("=")
+        if key in ("wpa_state", "bssid", "freq", "key_mgmt", "pairwise_cipher", "pmf", "mgmt_group_cipher"):
+            if key in fields:
+                return None
+            fields[key] = value
+    if (fields.get("wpa_state") != "COMPLETED" or fields.get("bssid", "").lower() != target["bssid"]
+            or ("freq" in fields and fields["freq"] != str(target["frequency"]))):
+        return None
+    # wpa_supplicant may omit pmf entirely. Absence is not a negative reading.
+    pmf = None
+    if fields.get("pmf") in ("1", "2") and fields.get("mgmt_group_cipher") in (
+            "AES-128-CMAC", "BIP-CMAC-128", "BIP-CMAC-256", "BIP-GMAC-128", "BIP-GMAC-256"):
+        pmf = True
+    elif fields.get("pmf") == "0" and fields.get("mgmt_group_cipher") in (None, "NONE"):
+        pmf = False
+    mode = fields.get("key_mgmt")
+    return {"mode": mode if mode in AUTH_MODES and mode != "OPEN" else None,
+            "cipher": PAIRWISE.get(fields.get("pairwise_cipher")), "pmf": pmf}
+
+
+def local_security(interface, target, allow_authorization, cancelled):
+    """Collect only this USB's association. Authorization is optional and local to Ubuntu."""
+    bssid = target["bssid"]
+    if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}", interface) or not re.fullmatch(
+            r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", bssid):
+        raise Unavailable("invalid_scope")
+    command = ["/usr/sbin/wpa_cli", "-p", "/run/wpa_supplicant", "-i", interface, "status"]
+    control = Path("/run/wpa_supplicant") / interface
+    restricted = not os.access(control.parent, os.X_OK) or (control.is_socket() and not os.access(control, os.W_OK))
+    raw = _local_output(command, cancelled)
+    access = "unavailable"
+    if not raw and restricted and control.parent.is_dir():
+        access = "restricted"
+        if allow_authorization is True and Path(command[0]).is_file():
+            raw = _local_output(["/usr/bin/pkexec", "--disable-internal-agent", *command], cancelled, 25)
+    status = supplicant_status(raw, target)
+    if raw:
+        access = "read" if status else "unverified"
+    station = _local_output(["/usr/sbin/iw", "dev", interface, "station", "get", bssid], cancelled)
+    driver = station_pmf(station, interface, bssid)
+    reported = status and status["pmf"]
+    if driver is not None and reported is not None and driver != reported:
+        pmf, source = None, "conflict"
+    elif driver is not None:
+        pmf, source = driver, "driver" if reported is None else "both"
+    else:
+        pmf, source = reported, "supplicant" if reported is not None else "unavailable"
+    return {"pmf": pmf, "cipher": status and status["cipher"], "mode": status and status["mode"],
+            "pmf_source": source, "status_access": access}
 
 
 def endpoint(address, port):
@@ -145,10 +251,11 @@ class NetworkManager:
         try:
             settings = self.call(profile, SETTINGS, "GetSecrets", "(s)", ("802-11-wireless-security",))[0]
             actual = settings.get("802-11-wireless-security", {}).get("psk")
-            matches = isinstance(actual, str) and secrets.compare_digest(actual.encode(), expected.encode())
         except Exception:
-            raise Unavailable("authentication_unconfirmed") from None
-        if not matches:
+            raise Unavailable("profile_read_failed") from None
+        if not isinstance(actual, str) or not actual:
+            raise Unavailable("profile_read_failed")
+        if not secrets.compare_digest(actual.encode(), expected.encode()):
             raise Unavailable("authentication_unconfirmed")
 
     def auth_mode(self, interface, bssid):
@@ -300,6 +407,10 @@ def wait_for_link(bus, device, activation, interface, target, cancelled, sleep=t
         last_state = state
         if props["ActiveConnection"] not in (activation, "/") or props["Interface"] != interface:
             raise Unavailable("adapter_changed")
+        # NEED_AUTH is normal at startup. After a supplicant disconnect, NM is
+        # asking for a replacement. Release our temporary profile before prompting.
+        if state == 60 and reason == 8 and props["ActiveConnection"] == activation:
+            raise Unavailable("authentication_unconfirmed")
         if state == 120 or (verified and state < 70):
             outcome = {5: "ip_configuration_unconfirmed", 6: "ip_configuration_unconfirmed",
                        7: "authentication_unconfirmed", 8: "authentication_unconfirmed",
@@ -408,11 +519,17 @@ def collect(bus, request, cancelled):
         route_guard(interface, table)
         resolver_guard(bus, interface)
         mode = bus.auth_mode(interface, target["bssid"])
-        protocol, akm = {
-            "WPA2-PSK": ("RSN", "PSK"), "WPA-PSK": ("WPA", "PSK"),
-            "WPA2-PSK-SHA256": ("RSN", "PSK-SHA256"), "FT-PSK": ("RSN", "FT-PSK"),
-            "SAE": ("RSN", "SAE"), "FT-SAE": ("RSN", "FT-SAE"), "OPEN": ("Open", None),
-        }.get(mode, (None, None))
+        session = {}
+        if completed and requires_secret:
+            session = local_security(interface, target, request.get("allow_local_authorization"), cancelled)
+            if not usb_identity(interface, request["device_path"]):
+                raise Unavailable("adapter_changed")
+            # Drop ambiguous readings rather than selecting one authentication method.
+            if mode in AUTH_MODES and session["mode"] and mode != session["mode"]:
+                mode, session = None, {"status_access": "unverified", "pmf_source": "conflict"}
+            elif mode not in AUTH_MODES:
+                mode = session["mode"]
+        protocol, akm = AUTH_MODES.get(mode, (None, None))
         network = {"ipv4": config_family(bus, props, 4), "ipv6": config_family(bus, props, 6)}
         results = []
         for item, destination in zip(checks, destinations):
@@ -434,6 +551,8 @@ def collect(bus, request, cancelled):
         has_address = any(not ipaddress.ip_interface(value).ip.is_link_local
                           for family in network.values() for value in family["addresses"])
         complete = completed and stable and has_address
+        if not complete:
+            session = {}
         if requires_secret:
             bus.verify_secret(profile, credential)
         return {"status": "completed" if complete else "incomplete",
@@ -442,7 +561,9 @@ def collect(bus, request, cancelled):
                 # depend on supplicant support for reporting the negotiated AKM.
                 "personal_profile_verified": complete and requires_secret,
                 "link": {"bssid": target["bssid"], "protocol": protocol, "akm": akm,
-                         "cipher": None, "pmf": None, "stability": "held_during_sample" if stable else "unknown"},
+                         "cipher": session.get("cipher"), "pmf": session.get("pmf"),
+                         "stability": "held_during_sample" if stable else "unknown"},
+                "link_diagnostics": {k: session[k] for k in ("pmf_source", "status_access") if k in session},
                 "network": network, "checks": results}
     finally:
         credential = ""

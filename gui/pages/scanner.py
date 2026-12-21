@@ -10,7 +10,7 @@ from secure_wave.application.presentation import local_time, value_text as raw_v
 from gui.components import Page, detail_dialog
 from gui.design import BLUE, FONT, INK, align_heading, page_layout
 from gui.pages.scan_design import BORDER, MUTED, WHITE, EmptyNetworks, StepStrip, build_list, configure_styles, text_icon
-from gui.assessment_dialog import assessment_dialog
+from gui.assessment_dialog import assessment_dialog, retry_password_dialog
 from gui.vietnamese import label as vi
 from ai_core.analyzer import local_qwen_enabled
 
@@ -28,6 +28,8 @@ def standard(ap):
 
 def network_details(ap,freshness="Chưa rõ"):
     m,s=ap.metadata,ap.security
+    pmf = [] if ap.source_tool == "nmcli" else [
+        ("Hỗ trợ PMF", value_text(s.get("pmf_capable"))), ("Bắt buộc dùng PMF", value_text(s.get("pmf_required")))]
     return [("Thông tin chung",[("Tên Wi-Fi",ap.ssid or "Mạng ẩn"),("BSSID",ap.bssid),
              ("Băng tần",m.get("band") or "Chưa rõ"),("Tần số",str(m["frequency_mhz"])+" MHz" if m.get("frequency_mhz") else "Chưa rõ"),
              ("Kênh",m.get("channel") or "Chưa rõ"),("Chuẩn Wi-Fi và lớp vật lý",standard(ap))]),
@@ -36,9 +38,12 @@ def network_details(ap,freshness="Chưa rõ"):
              ("Mã hóa giữa thiết bị và bộ định tuyến",value_text(s.get("pairwise_ciphers"))),
              ("Mã hóa nhóm",value_text(s.get("group_cipher"))),
              ("Thông tin mã hóa",s.get("cipher_summary") or m.get("encryption_summary") or "Chưa có dữ liệu"),
-             ("Hỗ trợ PMF",value_text(s.get("pmf_capable"))),("Bắt buộc dùng PMF",value_text(s.get("pmf_required"))),
-             ("Quảng bá WPS",value_text(s.get("wps_advertised"))),
-             ("Giải thích","Thiếu dữ liệu chưa chứng minh tính năng đã tắt. Quảng bá WPS chưa xác nhận PIN đang hoạt động. Thông tin tóm tắt có thể thiếu một số bộ mã.")]),
+             *pmf,
+             ("Quảng bá WPS", "Xem trong kết quả đánh giá" if ap.source_tool == "nmcli" else
+              "Phát hiện WPS" if s.get("wps_advertised") is True else "Không ghi nhận trong lần quét này"),
+             ("Giải thích", "Chọn Thụ động để xem cấu hình router quảng bá hoặc Có kết nối để kiểm tra thêm phiên USB."
+              if ap.source_tool == "nmcli" else
+              "Thiếu dữ liệu chưa chứng minh tính năng đã tắt. Quảng bá WPS chưa xác nhận PIN đang hoạt động.")]),
             ("Thông tin tín hiệu",[("RSSI",str(m["rssi_dbm"])+" dBm" if m.get("rssi_dbm") is not None else "Chưa có dữ liệu"),
              ("Chất lượng tín hiệu",str(m["signal_percent"])+" %" if m.get("signal_percent") is not None else "Chưa có dữ liệu"),
              ("Giải thích","Chất lượng tín hiệu là tỷ lệ phần trăm, còn RSSI là công suất thu. Cả hai đều không dùng để xếp mức rủi ro.")]),
@@ -123,7 +128,7 @@ class WifiNetworksPage(Page):
         self.selection_hint.pack(fill="x", pady=(3, 0))
         summary.bind("<Configure>", lambda e: self.selection_hint.configure(wraplength=max(180, e.width-4)))
         self.start_button = ttk.Button(self.selection_box, style="ScanPrimary.TButton", cursor="hand2",
-                                       command=self.start_assessment if self.linux else self.choose)
+                                       command=self.start_assessment)
         self.start_button.pack(side="right", padx=(6, 0))
         self.detail_button = ttk.Button(self.selection_box, text="Chi tiết", command=self.details,
                                         style="ScanTool.TButton", cursor="hand2")
@@ -134,7 +139,7 @@ class WifiNetworksPage(Page):
         self.table = build_list(self.table_box, self.sort)
         self.table.bind("<Double-1>", lambda _: self.details())
         self.table.bind("<<TreeviewSelect>>", self.update_selection)
-        self.table.bind("<Return>", lambda _: self.start_assessment() if self.linux else self.choose())
+        self.table.bind("<Return>", lambda _: self.start_button.invoke())
         self.empty = EmptyNetworks(self.list_body)
         self._layout = None
         self.bind("<Configure>", self._resize_scan, add="+")
@@ -270,8 +275,9 @@ class WifiNetworksPage(Page):
         busy=bool(self.app.job_owner)
         enabled=local_qwen_enabled()
         self.start_button.configure(text="Bắt đầu phân tích" if enabled else "Bắt đầu đánh giá")
-        self.start_button.state(["!disabled" if ap and not busy else "disabled"])
-        self.detail_button.state(["!disabled" if ap and not busy else "disabled"])
+        state = ["!disabled" if ap and not busy else "disabled"]
+        self.start_button.state(state)
+        self.detail_button.state(state)
         title=(ap.ssid or "Wi-Fi ẩn") if ap else "Chọn một mạng trong danh sách"
         if len(title)>35:
             title=title[:34]+"…"
@@ -425,20 +431,16 @@ class WifiNetworksPage(Page):
     def details(self):
         ap=self.selected()
         if ap:detail_dialog(self,"Chi tiết mạng",network_details(ap,self.app.scan_result.freshness),raw=asdict(ap))
-    def choose(self):
-        ap=self.selected()
-        if ap and self.editable():
-            if self.linux:
-                self.app.selected_adapter = next((a for a in self.app.linux_adapters if a["id"] == ap.interface_id), None)
-                self.app.selected_ap = ap
-                self.app.show_page("Import & Capture")
-                return
-            self.app.selected_ap=ap;self.change_snapshot(snapshot_for(ap));self.app.show_page("Security Assessment")
-
     def start_assessment(self):
         if not self.editable():
             return
         ap = self.selected()
+        if not self.linux:
+            if ap:
+                self.app.selected_ap = ap
+                self.change_snapshot(snapshot_for(ap))
+                self.app.show_page("Security Assessment")
+            return
         adapter = self.app.selected_adapter
         if not ap or not adapter or adapter["bus"] != "USB" or ap.interface_id != adapter["id"]:
             self.status.set("Chọn một điểm truy cập từ kết quả quét bằng USB.")
@@ -472,11 +474,12 @@ class WifiNetworksPage(Page):
                 detail += "\nKhông tự khôi phục được thiết bị. Hãy thử lại hoặc cắm lại USB nếu cần."
             if isinstance(exc,InterruptedError):
                 detail="Đã dừng thu dữ liệu."
+            elif "profile_read_failed" in detail:
+                self.adapter_status.set("Không đọc được thông tin kết nối tạm thời.")
+                detail = "LukaSec không đọc được hồ sơ kết nối tạm thời trên Ubuntu. Hãy kiểm tra quyền truy cập NetworkManager."
             elif "authentication_unconfirmed" in detail:
                 self.adapter_status.set("USB chưa xác thực được kết nối Wi-Fi.")
-                detail = ("Ubuntu chưa xác nhận được kết nối Wi-Fi.\n\n"
-                          "Kiểm tra lại mật khẩu nếu cần đánh giá kết nối. Để phân tích cấu hình bằng Qwen, "
-                          "chọn Thụ động hoặc bật tùy chọn tiếp tục khi xác thực thất bại.")
+                detail = "Ubuntu chưa xác nhận được kết nối Wi-Fi. Hãy kiểm tra lại mạng đã chọn."
             elif "NO_EVIDENCE" in detail:
                 detail="Chưa nhận được bản tin của mạng đã chọn. Hãy quét lại hoặc kiểm tra USB Wi-Fi.\n\n"+detail
             self.status.set(detail.splitlines()[0][:160])
@@ -484,7 +487,15 @@ class WifiNetworksPage(Page):
                 messagebox.showerror("Chưa thể đánh giá", detail, parent=self)
 
         self._partial_retries=0
-        arguments = {} if connected is None else {"connected_request": connected,"decide_partial":lambda reason:self.worker.ask(self.choose_partial)}
+        arguments = {}
+        if connected is not None:
+            arguments["connected_request"] = connected
+            arguments["decide_partial"] = lambda reason: self.worker.ask(self.choose_partial)
+            if connected.secret:
+                def prompt():
+                    return retry_password_dialog(self, ap, connected,
+                                                 lambda: self.worker.cancel.is_set() or self.app.closing)
+                arguments["retry_password"] = lambda: self.worker.ask(prompt)
         if local_qwen_enabled():
             arguments["auto_analyze"] = True
         def progress(stage):

@@ -100,6 +100,7 @@ class Bus:
 
 @pytest.fixture
 def offline(monkeypatch):
+    monkeypatch.setattr(nm, "_local_output", Mock(return_value=""))
     monkeypatch.setattr(nm, "usb_identity", lambda name, path: name == USB and path == "/usb/path")
     monkeypatch.setattr(nm, "choose_policy", lambda: (TABLE, 9001))
     active_network = [{"dev": "wlp2s0", "gateway": "192.0.2.1"}]
@@ -218,6 +219,22 @@ def test_waiting_for_authentication_is_not_reported_as_missing_ap(state, outcome
                          sleep=sleep, clock=lambda: now[0])
 
 
+def test_disconnect_asking_for_another_password_releases_temporary_profile(offline):
+    bus = Bus()
+    original = bus.properties
+
+    def properties(path, interface):
+        result = original(path, interface)
+        if interface == nm.DEVICE and bus.active:
+            result["StateReason"] = [60, 8]
+        return result
+
+    bus.properties = properties
+    with pytest.raises(nm.Unavailable, match="authentication_unconfirmed"):
+        nm.collect(bus, request(), lambda: False)
+    assert bus.cleaned == [("/our-profile", "/our-active")] and not bus.active
+
+
 def test_transient_need_auth_does_not_abort_supplied_credential():
     bus = Bus()
     bus.active = True
@@ -244,7 +261,8 @@ def test_profile_secret_comparison_never_exports_credentials(value):
     if value == SECRET:
         bus.verify_secret("/our-profile", SECRET)
     else:
-        with pytest.raises(nm.Unavailable, match="authentication_unconfirmed") as failure:
+        reason = "profile_read_failed" if value is None else "authentication_unconfirmed"
+        with pytest.raises(nm.Unavailable, match=reason) as failure:
             bus.verify_secret("/our-profile", SECRET)
         assert SECRET not in str(failure.value)
 
@@ -504,14 +522,19 @@ def test_dialog_requires_confirmation_and_enables_password_only_when_needed(is_o
             start = next(w for w in children if isinstance(w, ttk.Button) and w.cget("text") == "Bắt đầu")
             password = next(w for w in children if isinstance(w, ttk.Entry) and w.cget("show") == "*")
             mode = next(w for w in children if isinstance(w, ttk.Combobox) and w.get() == "Thụ động")
+            local = next(w for w in children if isinstance(w, ttk.Checkbutton) and "Cho phép Ubuntu" in w.cget("text"))
+            assert not local.winfo_ismapped() and not local.instate(["selected"])
             consent = next(w for w in children if isinstance(w, ttk.Checkbutton) and "Tôi có quyền" in w.cget("text"))
             assert password.instate(["disabled"])
             start.invoke()
             assert dialog.winfo_exists()  # authorization is required even for Passive
             mode.set("Có kết nối")
             mode.event_generate("<<ComboboxSelected>>")
+            dialog.update_idletasks()
+            assert bool(local.winfo_ismapped()) is not is_open
             assert password.instate(["disabled"]) is is_open
             if not is_open:
+                local.invoke()
                 password.insert(0, SECRET)
                 dialog.update_idletasks()
                 assert not any(isinstance(w, ttk.Label) for w in password.master.winfo_children())
@@ -526,6 +549,8 @@ def test_dialog_requires_confirmation_and_enables_password_only_when_needed(is_o
         root.after(100, choose)
         duration, spec = assessment_dialog(root, ap, {"id": USB, "description": "Test USB"}, "60")
         assert not errors
+        assert spec.allow_local_authorization is not is_open
+        assert not spec.allow_passive_fallback
         assert duration == 60 and spec.take_secret() == ("" if is_open else SECRET)
     finally:
         root.destroy()

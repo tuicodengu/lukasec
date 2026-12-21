@@ -1,10 +1,11 @@
 """Deterministic fact ledger and admissible scenarios. Only a validated AI decision assigns risk."""
-from processing.advertisement_review import DATA_CIPHERS, LEGACY, MODERN, pmf_policy
-from processing.technical_rules import known, profiles, selectors
-from processing.methodology import POLICY
+from processing.advertisement_review import MODERN, pmf_policy
+from processing.technical_rules import DATA_CIPHERS, LEGACY, advisory_pmf, grade_wpa2_capability, known, profiles, selectors
+from processing.methodology import CAPABILITY_POLICY, POLICY, PREVIOUS_POLICY, RUBRICS, WPS_POLICY
 from processing.passphrase_policy import CRITERION, OBSERVATIONS, TOPIC, verified_check
 
 GOOD, IMPROVE, POOR, UNKNOWN, NA = "GOOD", "NEEDS_IMPROVEMENT", "POOR", "UNKNOWN", "NOT_APPLICABLE"
+EXCELLENT, FAIR = "EXCELLENT", "FAIR"
 ABSTAIN = "INSUFFICIENT_EVIDENCE"
 NAMES = {"wifi.wpa": "WPA1", "wifi.wep": "WEP", "wifi.wpa2_personal": "WPA2-Personal",
          "wifi.wpa2_enterprise": "WPA2-Enterprise", "wifi.wpa3_personal": "WPA3-Personal candidate",
@@ -30,6 +31,9 @@ CASES = {
     "pmf_gap": ("The advertised base profile applies without an overriding profile or exception.",
                 "A protection mismatch is plausible for clients relying on this profile.",
                 "The impact is limited to applicable robust management frames and compatibility.", "MEDIUM"),
+    "wpa2_no_pmf": ("A client connects using the advertised WPA2 profile without PMF capability.",
+                    "Robust management frames would lack PMF protection on this link. The sample cannot establish whether disruption occurred.",
+                    "Connection availability may be affected even though data frames use modern encryption.", "MEDIUM"),
     "unresolved": ("A reliable exposure scenario cannot be selected for this scope.",
                    "Likelihood cannot be established from the available observations.",
                    "Impact remains undetermined. Missing information is not a weakness.", ABSTAIN),
@@ -41,8 +45,13 @@ UNKNOWNS = ["Credential strength and reuse", "Router administration and firmware
             "WPS PIN enrolment", "Firewall and client isolation", "Attack occurrence"]
 
 
-def mechanism_ledger(evidence):
+def mechanism_ledger(evidence, *, methodology_version=POLICY):
+    if methodology_version not in RUBRICS:
+        raise ValueError("Unsupported link assessment policy")
     rows, cases, tips = [], set(), []
+    graded_personal = methodology_version in (CAPABILITY_POLICY, POLICY)
+    informational_wps = methodology_version == WPS_POLICY or graded_personal
+    profile_grades = set()
     policy_check = verified_check(evidence.get("connected") or {})
     ctx = evidence.get("assessment_context") or {}
     variants = evidence.get("advertised_security") or []
@@ -79,6 +88,18 @@ def mechanism_ledger(evidence):
         transition = "wifi.transition" in modes
         owe = current == {"wifi.owe"}
         policy = pmf_policy(f)
+        advisory = methodology_version != PREVIOUS_POLICY and known_mode and advisory_pmf(f)
+        # Grade only complete profiles after all checks. An obsolete option or
+        # a PMF mismatch still takes precedence over any individual profile.
+        personal = graded_personal and known_mode and not wpa and not old
+        grade_wpa2 = (graded_personal and known_mode and grade_wpa2_capability(f)
+                      and (methodology_version == POLICY or current == {"wifi.wpa2_personal"}))
+        if grade_wpa2 and methodology_version == CAPABILITY_POLICY:
+            profile_grades.add(FAIR)
+        elif personal and current == {"wifi.wpa3_personal"}:
+            profile_grades.add(EXCELLENT)
+        else:
+            profile_grades.add(GOOD)
         mode_names = ", ".join(NAMES[x] for x in sorted(modes) if x in NAMES)
         if not single and not (wpa or old):
             incomplete = True
@@ -89,7 +110,7 @@ def mechanism_ledger(evidence):
                 status, text = UNKNOWN, "Conflicting observations. Compare the cited variants."
             row(name, status, text, ref, topics or ["evidence.passive_capture"])
         protocol = POOR if open_ok or wpa or "wifi.wep" in modes else (
-            IMPROVE if transition else GOOD if known_mode else UNKNOWN)
+            IMPROVE if transition and not graded_personal else GOOD if known_mode else UNKNOWN)
         add("Protocol", protocol, mode_names or "No reliable profile identification.",
             list(modes) if mode_names else [], ("privacy", "rsn_version", "wpa_version", "security_protocol", "akm_suites"))
         enc_state = POOR if open_ok or old else GOOD if modern and known_mode else UNKNOWN
@@ -110,7 +131,18 @@ def mechanism_ledger(evidence):
         pmf_state = NA if open_ok or (wpa and not current) else UNKNOWN
         if owe and bits[0] is True and bits[1] is True:
             pmf_state = GOOD
-        if known_mode and policy in {"observed", "required_missing", "hardening"}:
+        if grade_wpa2 and advisory:
+            # MFPC describes the AP's capability even if a USB session does not
+            # use PMF. A missing bit is not an observed zero.
+            if bits[0] is True:
+                pmf_state = GOOD
+            elif bits[0] is False:
+                pmf_state = IMPROVE
+            else:
+                incomplete = True
+        elif advisory:
+            pmf_state = "INFORMATIONAL"
+        elif known_mode and policy in {"observed", "required_missing", "hardening"}:
             pmf_state = GOOD if policy == "observed" else IMPROVE
         bit_text = ", ".join(k + "=" + (str(v).lower() if type(v) is bool else "unknown")
                              for k, v in zip(("capable", "required"), bits))
@@ -118,11 +150,23 @@ def mechanism_ledger(evidence):
             ["wifi.pmf"] if any(type(b) is bool for b in bits) else [],
             ("pmf_capable", "pmf_required", "akm_suites", "rsn_version"))
         wps = known(f, "wps_advertisement") is True
-        add("WPS", UNKNOWN, "WPS advertised. PIN enrolment unverified." if wps else
-            "No verified enrolment state. Absence does not mean disabled.",
-            ["wifi.wps"] if wps else [], ("wps_advertisement",))
+        if informational_wps:
+            # Passive setup attributes describe what the AP announced. They cannot
+            # prove PIN acceptance, an unauthorized enrollment or a security incident.
+            observed = f.get("wps_advertisement") or {}
+            if wps:
+                text = "WPS advertised. PIN enrolment unverified."
+            elif observed.get("reason") == "not_observed":
+                text = "WPS not observed in the sample."
+            else:
+                text = "WPS information unavailable."
+            add("WPS", "INFORMATIONAL", text, ["wifi.wps"] if wps else [], ("wps_advertisement",))
+        else:
+            add("WPS", UNKNOWN, "WPS advertised. PIN enrolment unverified." if wps else
+                "No verified enrolment state. Absence does not mean disabled.",
+                ["wifi.wps"] if wps else [], ("wps_advertisement",))
         add("Legacy compatibility", POOR if wpa or old else NA if open_ok else
-            IMPROVE if transition else GOOD if modern and known_mode else UNKNOWN,
+            IMPROVE if transition and not graded_personal else GOOD if modern and known_mode else UNKNOWN,
             "Legacy option: " + names(old | ({"WPA1"} if wpa else set())) if old or wpa else
             "PSK and SAE offered together." if transition else
             "No legacy option identified in this sample." if known_mode else "Not established.",
@@ -144,13 +188,19 @@ def mechanism_ledger(evidence):
         elif known_mode and policy == "required_missing":
             cases.add("pmf_gap")
             tip("Verify the effective PMF profile and any exceptions before changing settings.")
-        elif known_mode and modern and auth_state == GOOD and policy in {"observed", "hardening"}:
-            cases.add("protected_link")
+        elif known_mode and modern and auth_state == GOOD and (advisory or policy in {"observed", "hardening"}):
+            # MFPC=0 is a project risk criterion, not a violation of the WPA2 standard.
+            if methodology_version == POLICY and grade_wpa2 and bits[0] is False:
+                cases.add("wpa2_no_pmf")
+            else:
+                cases.add("protected_link")
         else:
             incomplete = True
-        if pmf_state == IMPROVE and policy == "hardening":
+        if grade_wpa2 and pmf_state == IMPROVE:
+            tip("Enable optional PMF on the router if supported by the deployment.")
+        elif pmf_state == IMPROVE and policy == "hardening":
             tip("Consider PMF where supported. Optional WPA2 PMF alone is not a high-risk finding.")
-        if wps:
+        if wps and not informational_wps:
             tip("Confirm WPS enrolment policy separately and disable unused enrolment methods.")
         if transition:
             tip("Review whether older clients still need the PSK compatibility option.")
@@ -160,7 +210,7 @@ def mechanism_ledger(evidence):
             tip("OWE provides encryption without peer authentication. Confirm the identity requirements.")
         if ((not open_ok and privacy is not True) or ("unknown" in data | auth)
                 or (known_mode and (not pair or not group or not auth))
-                or (known_mode and not owe and policy == "unknown")):
+                or (known_mode and not owe and not advisory and policy == "unknown")):
             incomplete = True
     if conflicts:
         refs = sorted({r for c in conflicts for r in c.get("variant_refs", [])})
@@ -192,6 +242,9 @@ def mechanism_ledger(evidence):
     states = {r["status"] for r in rows if r["criterion"] not in ("WPS", "Connected security")}
     overall = UNKNOWN if conflicts or not variants else POOR if POOR in states else UNKNOWN if (
         incomplete or UNKNOWN in states) else IMPROVE if IMPROVE in states else GOOD
+    if overall == GOOD:
+        # Use the lowest verified tier across variants, never combine their suites.
+        overall = FAIR if FAIR in profile_grades else GOOD if GOOD in profile_grades else EXCELLENT
     scope = "connected_only" if not variants and connected else "advertised_link"
     if not variants or not any(r["status"] in (GOOD, IMPROVE, POOR) for r in rows):
         coverage = "INSUFFICIENT"
@@ -210,6 +263,6 @@ def mechanism_ledger(evidence):
         unknowns = ["Actual resistance to guessing, reuse and prior exposure", *UNKNOWNS[1:]]
         row(CRITERION, GOOD if policy_check == "basic_checks_met" else IMPROVE,
             OBSERVATIONS[policy_check], ["connected-link"], [TOPIC])
-    return dict(methodology_version=POLICY, scope=scope, configuration=overall, criteria=rows,
+    return dict(methodology_version=methodology_version, scope=scope, configuration=overall, criteria=rows,
                 coverage=coverage, broader_coverage="PARTIAL" if variants or verified else "INSUFFICIENT",
                 eligible=sorted(cases), recommendations=tips, limitations=limits, unknown_information=unknowns)

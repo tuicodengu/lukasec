@@ -32,7 +32,7 @@ class SecurityAssessment:
 
 
 def _detect_vulnerabilities(
-    auth: str, encryption: str, wps_enabled: bool, suspicious_device_detected: bool
+    auth: str, encryption: str, unauthorized_wps_enrollment_confirmed: bool, suspicious_device_detected: bool
 ) -> list[str]:
     vulns: list[str] = []
     auth_u = (auth or "").upper()
@@ -46,8 +46,8 @@ def _detect_vulnerabilities(
         vulns.append("Legacy WPA is deprecated and vulnerable to known attacks.")
     if "TKIP" in enc_u:
         vulns.append("TKIP cipher is weaker than AES/CCMP and considered legacy.")
-    if wps_enabled:
-        vulns.append("WPS is enabled, which is susceptible to PIN brute-force attacks.")
+    if unauthorized_wps_enrollment_confirmed is True:
+        vulns.append("An unauthorized device was confirmed to have joined through WPS.")
     if suspicious_device_detected:
         vulns.append("A connected device shows suspicious characteristics.")
     if not vulns:
@@ -62,6 +62,7 @@ def analyze_network(
     authentication: str,
     encryption: str,
     wps_enabled: bool = False,
+    unauthorized_wps_enrollment_confirmed: bool = False,
     weak_configuration: bool = False,
     suspicious_condition: bool = False,
     unknown_device_count: int = 0,
@@ -74,17 +75,19 @@ def analyze_network(
     passed for networks where connected-device information was actually
     determined (see database.models.NetworkRecord.device_info_available).
     """
+    # Only an independently confirmed enrollment incident may set this flag.
     risk = calculate_network_risk(
         authentication=authentication,
         encryption=encryption,
         wps_enabled=wps_enabled,
+        unauthorized_wps_enrollment_confirmed=unauthorized_wps_enrollment_confirmed,
         weak_configuration=weak_configuration,
         suspicious_condition=suspicious_condition,
         unknown_device_count=unknown_device_count,
         suspicious_device_detected=suspicious_device_detected,
     )
     vulnerabilities = _detect_vulnerabilities(
-        authentication, encryption, wps_enabled, suspicious_device_detected
+        authentication, encryption, unauthorized_wps_enrollment_confirmed, suspicious_device_detected
     )
     recommendations = build_network_recommendations(
         authentication=authentication,
@@ -94,6 +97,8 @@ def analyze_network(
         suspicious_device_detected=suspicious_device_detected,
     )
 
+    if unauthorized_wps_enrollment_confirmed is True:
+        recommendations.insert(0, "Revoke unauthorized access, disable WPS and review the router's enrollment log.")
     logger.debug("Analyzed %s (%s): %s/100 %s", ssid, bssid, risk.score, risk.level)
     return SecurityAssessment(
         authentication=authentication or "Unknown",

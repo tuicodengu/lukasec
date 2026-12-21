@@ -109,8 +109,10 @@ def test_unified_analyze_saves_once_and_no_unwanted_calls(window,monkeypatch,ai_
 def test_pages_and_settings_basics(window):
     from gui.main_window import NAV_ITEMS
     assert "Dashboard" not in window._nav_buttons
-    assert NAV_ITEMS == ["Wi-Fi Scanner", "Import & Capture",
-                         "Assessment Results", "Assessment History", "Settings"]
+    assert NAV_ITEMS == ["Wi-Fi Scanner", "Assessment Results", "Assessment History", "Settings"]
+    assert list(window._nav_buttons) == NAV_ITEMS
+    assert [b.cget("text") for b in window._nav_buttons.values()] == [
+        "Quét Wi-Fi", "Kết quả", "Lịch sử", "Cài đặt"]
     for name in NAV_ITEMS:window.show_page(name);window.update()
     settings=window._pages["Settings"]
     assert not settings.advanced_open
@@ -332,10 +334,11 @@ def test_scanner_active_job_swaps_scan_for_stop(window, monkeypatch):
     assert not page.cancel_button.winfo_manager() and page.reload_button.instate(["!disabled"])
 
 
-def test_linux_scanner_capture_evidence_export_flow(window, monkeypatch, tmp_path):
+def test_linux_scanner_assesses_selected_network_and_exports_from_history(window, monkeypatch, tmp_path):
     from types import SimpleNamespace
     from collector.linux import parse_scan
-    from application.wifi_evidence.service import WifiEvidenceService
+    from tkinter import ttk
+    from application.wifi_evidence import workflow
     from tests.test_linux_collector import SCAN
     from tests.wifi_evidence.fixtures import synthetic_row
     monkeypatch.setattr("gui.pages.scanner.platform.system", lambda: "Linux")
@@ -353,26 +356,128 @@ def test_linux_scanner_capture_evidence_export_flow(window, monkeypatch, tmp_pat
     scanner.query.set("Mạng"); window.update()
     assert len(scanner.table.get_children()) == 1
     scanner.sort("Channel")
-    scanner.table.selection_set(scanner.table.get_children()[0]); scanner.choose()
-    capture = window._pages["Import & Capture"]
-    assert "2357:010c" in capture.live_target.get()
-    row = synthetic_row(); row["wlan.fixed.beacon"] = ["100"]
+    scanner.table.selection_set(scanner.table.get_children()[0])
+    window.update()
+    actions = [button.cget("text") for button in scanner.selection_box.winfo_children()
+               if isinstance(button, ttk.Button)]
+    assert set(actions) == {"Chi tiết", scanner.start_button.cget("text")}
+    assert not hasattr(scanner, "capture_button")
+    assert window._nav_buttons["Wi-Fi Scanner"].instate(["selected"])
+    row = synthetic_row()
+    row["wlan.fixed.beacon"] = ["100"]
     reader = SimpleNamespace(read=lambda *args, **kwargs: [row], version="synthetic", unsupported=[])
-    capture.service = WifiEvidenceService(reader)
-    def collect(adapter, target, duration, path, cancel, report):
+    monkeypatch.setattr("application.wifi_evidence.service.PcapReader", lambda: reader)
+    monkeypatch.setattr(workflow, "AssessmentStorage", lambda: window.assessment_storage)
+    monkeypatch.setattr(workflow, "is_configured", lambda: False)
+    monkeypatch.setattr("gui.pages.scanner.local_qwen_enabled", lambda: False)
+
+    def collect(usb, target, duration, path, cancel, report):
+        assert usb == adapter and target == result.access_points[0] and duration == 30
         path.write_bytes(b"synthetic test only")
-    monkeypatch.setattr(capture.live, "run", collect)
-    monkeypatch.setattr("gui.pages.capture_evidence.messagebox.askyesno", lambda *a, **kw: True)
-    monkeypatch.setattr("gui.pages.capture_evidence.filedialog.askdirectory", lambda **kw: str(tmp_path))
-    capture.start_live()
-    pump(window, lambda: capture.compact is not None and not capture.worker.busy)
-    assert capture.quality["status"] == "EVIDENCE_READY"
-    assert capture.full_evidence["extensions"]["collection"]["source"] == "live_capture"
-    capture.run_ai(); pump(window, lambda: not capture.worker.busy)
-    assert capture.analysis["error"]["code"] == "AI_NOT_CONFIGURED"
-    assert "Chưa bật AI" in capture.status.get()
-    capture.export_bundle(); pump(window, lambda: not capture.worker.busy)
-    assert (tmp_path / capture.full_evidence["assessment_id"] / "manifest.json").exists()
+
+    monkeypatch.setattr(workflow.LiveCapture, "run", staticmethod(collect))
+    confirm = Mock(return_value=(30, None))
+    monkeypatch.setattr("gui.pages.scanner.assessment_dialog", confirm)
+    scanner.start_button.invoke()
+    pump(window, lambda: not scanner.worker.busy)
+    confirm.assert_called_once_with(scanner, result.access_points[0], adapter, "60")
+    assert window._current_page == "Assessment Results"
+    folder = window.latest_assessment["folder"]
+    assert folder.parent == window.assessment_storage.location
+    assert json.loads((folder / "manifest.json").read_text())["capture_source"] == "live_capture"
+    assert window.latest_assessment["quality"]["status"] == "EVIDENCE_READY"
+    assert "assessment_id" not in window._pages["Assessment Results"].views["ai"].text.get("1.0", "end")
+    window.show_page("Assessment History")
+    history = window._pages["Assessment History"]
+    history.capture_table.selection_set(str(folder))
+    share = tmp_path / "shared"
+    monkeypatch.setattr("gui.pages.history.filedialog.askdirectory", lambda **kw: str(share))
+    history.export_capture()
+    pump(window, lambda: not history.worker.busy)
+    bundle = next(share.iterdir())
+    assert json.loads((bundle / "manifest.json").read_text())["anonymized"]
+    assert not list(bundle.glob("*.pcapng"))
+
+
+@pytest.mark.parametrize("choice", ["Kết nối lại", "Hủy", "stop"])
+def test_scanner_password_dialog_resumes_only_after_manual_submission(window, monkeypatch, choice):
+    import tkinter as tk
+    from tkinter import ttk
+    from application.wifi_evidence import workflow
+    from collector.connected import ConnectedRequest
+    from collector.connected_nm import failed
+    from gui.pages import scanner
+    from tests.test_assessment_workflow import AP, USB, capture
+    from tests.test_connected_partial import verified
+    from tests.wifi_evidence.fixtures import synthetic_row
+
+    reader = Mock(version="test", unsupported=[])
+    reader.read.return_value = [synthetic_row()]
+    monkeypatch.setattr("application.wifi_evidence.service.PcapReader", lambda: reader)
+    monkeypatch.setattr(workflow.LiveCapture, "run", staticmethod(capture))
+    monkeypatch.setattr(workflow, "AssessmentStorage", lambda: window.assessment_storage)
+    monkeypatch.setattr(workflow, "is_configured", lambda: False)
+    monkeypatch.setattr(scanner, "local_qwen_enabled", lambda: False)
+    spec = ConnectedRequest("fixture-first")
+    monkeypatch.setattr(scanner, "assessment_dialog", lambda *args: (5, spec))
+    connect = Mock(side_effect=[failed("authentication_unconfirmed"), verified()])
+    monkeypatch.setattr(workflow, "connect_usb", connect)
+    window.show_page("Wi-Fi Scanner")
+    page = window._pages["Wi-Fi Scanner"]
+    page.linux = True
+    window.selected_adapter = USB
+    monkeypatch.setattr(page, "selected", lambda: AP)
+    monkeypatch.setitem(AP.metadata, "connected_methods", ["wpa-psk"])
+    dialogs, errors = [], []
+
+    def widgets(container):
+        for child in container.winfo_children():
+            yield child
+            yield from widgets(child)
+
+    def interact():
+        dialog = next((w for w in page.winfo_children() if isinstance(w, tk.Toplevel)), None)
+        if dialog is None or not dialog.winfo_viewable():
+            if page.worker.busy:
+                page.after(25, interact)
+            return
+        dialogs.append(dialog.title())
+        try:
+            fields = list(widgets(dialog))
+            entry, = [w for w in fields if isinstance(w, ttk.Entry)]
+            buttons = {b.cget("text"): b for b in fields if isinstance(b, ttk.Button)}
+            assert spec.secret == entry.get() == "" and entry.cget("show") == "*"
+            assert connect.call_count == 1
+            entry.insert(0, "1")
+            buttons["Kết nối lại"].invoke()
+            assert dialog.winfo_exists() and spec.secret == "" and connect.call_count == 1
+            entry.delete(0, "end")
+            entry.insert(0, "fixture-replacement")
+            if choice == "stop":
+                page.worker.cancel.set()
+            else:
+                buttons[choice].invoke()
+        except Exception as error:
+            errors.append(error)
+            if dialog.winfo_exists():
+                dialog.destroy()
+
+    window.deiconify()
+    try:
+        page.start_assessment()
+        page.after(25, interact)
+        pump(window, lambda: not page.worker.busy)
+        assert not errors and dialogs == ["Nhập lại mật khẩu Wi-Fi"]
+        assert not spec.secret and window.job_owner is None
+        assert not any(isinstance(w, tk.Toplevel) for w in page.winfo_children())
+        if choice == "Kết nối lại":
+            assert connect.call_count == 2 and window._current_page == "Assessment Results"
+            assert window.latest_assessment["compact"]["connected"]["outcome"] == "verified"
+        else:
+            assert connect.call_count == 1 and window._current_page == "Wi-Fi Scanner"
+            assert window.latest_assessment is None and window.capture_status == "CANCELLED"
+    finally:
+        window.withdraw()
 
 
 def test_close_waits_for_worker_cleanup(window, monkeypatch):
@@ -423,7 +528,8 @@ def test_saved_history_and_storage_controls(window, monkeypatch, tmp_path):
     assert window._current_page == "Assessment Results"
     results = window._pages["Assessment Results"]
     assert [results.tabs.tab(tab, "text") for tab in results.tabs.tabs()] == [
-        "Kết luận", "Tiêu chí", "Số liệu mạng"]
+        "Tiêu chí", "Kết luận", "Số liệu mạng"]
+    assert results.tabs.select() == str(results.views["criteria"])
     assert list(results.details) == ["Căn cứ đánh giá", "Dữ liệu Wi-Fi", "Nguồn tham khảo"]
     assert results.views["criteria"].rows
     results.tabs.select(results.views["figures"])
@@ -459,15 +565,15 @@ def test_saved_history_and_storage_controls(window, monkeypatch, tmp_path):
                 assert "TestAP" not in content and BSSID not in content
         dialog.destroy()
     assert not (archive / "ai_output.json").exists()
-    assert results.values[1].cget("text") == "Chưa đánh giá"
+    assert results.values[1].cget("text") == "—"
     assert window.assessment_library.records()[0][0].risk == "INSUFFICIENT_EVIDENCE"
     history.refresh()
-    history.capture_filter.set("Chưa đủ bằng chứng")
+    history.capture_filter.set("Chưa xếp mức")
     history.render_captures()
     assert not history.capture_table.get_children()
     history.capture_filter.set("Chưa đánh giá")
     history.render_captures()
-    assert history.capture_table.item(str(archive), "values")[-1] == "Chưa đánh giá"
+    assert history.capture_table.item(str(archive), "values")[-1] == "—"
     history.capture_filter.set("Đã xếp mức")
     history.render_captures()
     assert not history.capture_table.get_children()
@@ -481,7 +587,9 @@ def test_results_without_session_do_not_show_example_data(window):
     assert results.basis_button.instate(["disabled"]) and results.ai_button.instate(["disabled"])
     for tab in ("criteria", "figures"):
         assert results.tabs.tab(results.views[tab], "state") == "disabled"
-    assert "Chưa có phiên đánh giá" in results.views["ai"].text.get("1.0", "end")
+    guidance = results.views["ai"].text.get("1.0", "end")
+    assert "Chưa có phiên đánh giá" in guidance
+    assert "Quét Wi-Fi" in guidance and "Nhập tệp" not in guidance
 
 
 def test_network_chart_values_and_missing_data():
@@ -530,48 +638,16 @@ def test_figures_resize_and_forget_previous_observations(window, width, height):
         top.destroy()
 
 
-def test_compact_import_selection_and_switching_files(window, tmp_path, monkeypatch):
-    from tests.wifi_evidence.fixtures import synthetic_row, synthetic_assessment
-    from gui.pages import capture_evidence
-
-    window.show_page("Import & Capture")
-    page = window._pages["Import & Capture"]
-    assert page.empty.winfo_manager() and not page.body.winfo_manager()
-    assert not hasattr(page, "live_controls") or not page.live_controls.winfo_manager()
-    assert page.primary.instate(["disabled"])
-    row = synthetic_row()
-    row["wlan.fixed.beacon"] = ["100"]
-    other = synthetic_row(number=2, akm="8", pmfc="True", pmfr="True")
-    other["wlan.fixed.beacon"] = ["100"]
-    other["wlan.bssid"] = ["02:11:22:33:44:66"]
-    other["wlan.ssid"] = ["4c6162"]
-    def inspect(path, cancel):
-        data = synthetic_assessment([row, other] if path.name == "two.pcap" else [row])
-        return data, data.access_points()
-    monkeypatch.setattr(page.service, "inspect_capture", inspect)
-    page.open_capture(tmp_path / "two.pcap")
-    pump(window, lambda: not page.worker.busy)
-    assert len(page.networks.get_children()) == 2
-    assert not page.networks.selection() and page.primary.instate(["disabled"])
-    page.networks.selection_set("1")
-    pump(window, lambda: page.compact is not None and not page.worker.busy)
-    assert page.primary.instate(["!disabled"]) and page._selection_matches()
-    assert "assessment_id" not in page.preview.view.text.get("1.0", "end")
-    technical = Mock()
-    monkeypatch.setattr(capture_evidence, "text_dialog", technical)
-    page.show_details()
-    assert "assessment_id" in technical.call_args.args[2]
-    page.open_capture(tmp_path / "one.pcapng")
-    assert page.compact is None and page.primary.instate(["disabled"])
-    pump(window, lambda: page.compact is not None and not page.worker.busy)
-    assert page.networks.selection() == ("0",) and "PSK" in page.preview.view.text.get("1.0", "end")
-    monkeypatch.setattr(capture_evidence, "is_configured", lambda: True)
-    monkeypatch.setattr(capture_evidence, "local_qwen_enabled", lambda: True)
-    save = Mock()
-    monkeypatch.setattr(page, "save_assessment", save)
-    page.refresh()
-    page.primary.invoke()
-    save.assert_called_once_with(analyze=True)
+def test_file_import_and_manual_capture_are_not_reachable(window):
+    window.show_page("Wi-Fi Scanner")
+    for name in ("Import & Capture", "Data Import", "Capture Evidence", "Live Capture"):
+        window.show_page(name)
+        assert window._current_page == "Wi-Fi Scanner"
+        assert name not in window._pages
+    assessment = page(window)
+    labels = [button.cget("text") for button in assessment.bar.winfo_children()]
+    assert "Nhập tay" in labels and "Nhập dữ liệu" not in labels
+    assert not hasattr(assessment, "import_data")
 
 
 def test_main_report_explains_without_raw_references(window):
@@ -583,17 +659,61 @@ def test_main_report_explains_without_raw_references(window):
         payload = fixture(case)
         report = assemble(**payload, decision=decision(payload, key), model="synthetic-test")
         parts = short_review(report, report, payload["evidence"], "")
+        grade = {"pmf_off": "Cần cải thiện", "wpa2_ccmp": "Tốt", "transition": "Tốt",
+                 "sae": "Rất tốt", "mixed": "Kém", "wpa_tkip": "Kém"}.get(case)
+        if grade:
+            verdict = next(t for t, tag in parts if tag == "verdict")
+            assert f"Mức bảo vệ Wi-Fi · {grade}." in verdict
         assert not any(text.startswith("•") or "Nên làm gì" in text or "Vì sao có" in text for text, _ in parts)
         assert "advertisement-" not in str(parts) and "wifi." not in str(parts)
         facts = dict(key_facts(report, payload["evidence"]))
         if case == "pmf_off":
-            assert facts["PMF"] == "Không hỗ trợ" and "PMF" in str(parts)
+            assert "PMF" not in facts and "Router không quảng bá PMF" in str(parts)
+            assert "Điểm hạn chế" in str(parts) and "PMF tùy chọn" in str(parts)
         elif case == "owe":
             assert "OWE" in facts["Chuẩn bảo mật"] and facts["Mã hóa"] != "Không mã hóa"
         elif case == "open":
             assert facts["Mã hóa"] == "Không mã hóa"
         elif case == "conflict":
-            assert "mâu thuẫn" in str(parts) and facts["PMF"] == "Có khác biệt"
+            assert "mâu thuẫn" in str(parts)
+
+
+@pytest.mark.parametrize("case,colors", [
+    ("wps", ("good", "good")),
+    ("mixed", ("poor", "warn")),
+    ("pmf_off", ("warn", "warn")),
+])
+def test_conclusion_separates_ratings_and_advice_from_wps_details(window, monkeypatch, case, colors):
+    from ai_core.decision import assemble
+    from processing.scoped_assessment import mechanism_ledger
+    from tests.test_scoped_assessment import EXPECT, decision, fixture
+
+    payload = fixture(case)
+    report = assemble(**payload, decision=decision(payload, EXPECT[case][1]), model="synthetic-test")
+    assessment = dict(compact=payload["evidence"], ledger=mechanism_ledger(payload["evidence"]),
+                      report=report, knowledge=payload["knowledge"], quality={}, risk_reference=None,
+                      full={"target_network": {"ssid": {"value": "Test"}}},
+                      manifest={"capture_source": "live_capture", "assessment_mode": "Passive",
+                                "connection_attempt": "authentication_unconfirmed"},
+                      archived_output=False, ai_status="")
+    monkeypatch.setattr(window.assessment_library, "assessment", lambda folder: assessment)
+    window.latest_assessment = {"folder": case}
+    window.show_page("Assessment Results")
+    results = window._pages["Assessment Results"]
+    text = results.views["ai"].text
+    summary = text.get("1.0", "end")
+    sidebar = results.facts.view.text.get("1.0", "end")
+    assert "WPS" not in summary + sidebar and "Chỉ tham khảo" not in summary + sidebar
+    assert "Chưa xác minh được phiên kết nối" not in summary + sidebar
+    if case == "wps":
+        assert any(row[:2] == ("WPS", "Phát hiện WPS") for row in results.views["criteria"].rows)
+    assert "Khuyến nghị" not in summary and sidebar.count("Khuyến nghị") == 1
+    levels = text.tag_ranges("level")
+    assert len(levels) == 4
+    for i, color in enumerate(colors):
+        start, end = levels[2*i:2*i+2]
+        assert color in text.tag_names(start)
+        assert text.get(start, end).strip() == results.values[i].cget("text")
 
 
 def test_criteria_match_observations_and_assessment_policy():
@@ -605,18 +725,21 @@ def test_criteria_match_observations_and_assessment_policy():
         ledger = mechanism_ledger(fixture(case)["evidence"])
         rows = criterion_rows(ledger)
         assert all(value and rule for _, value, rule, _ in rows)
-        assert {state for _, _, _, state in rows} == {r["status"] for r in ledger["criteria"]}
+        assert {state for _, _, _, state in rows} == {
+            r["status"] for r in ledger["criteria"] if r["criterion"] != "Connected security"}
+        assert all("phiên kết nối" not in title and "USB" not in title for title, *_ in rows)
         indexed = {title: (seen, rule, state) for title, seen, rule, state in rows}
-        pmf, rule, state = indexed["Bảo vệ khung quản lý (PMF)"]
+        pmf, rule, state = indexed["PMF của router"]
         if case == "pmf_off":
-            assert (pmf, state) == ("Không hỗ trợ", "NEEDS_IMPROVEMENT") and "WPA2" in rule
+            assert (pmf, state) == ("Không quảng bá PMF", "NEEDS_IMPROVEMENT") and "WPA2" in rule
+            assert all(term in rule for term in ("Tốt", "Thấp", "Cần cải thiện", "Trung bình"))
         elif case == "transition":
             assert pmf == "Tùy chọn" and state == "GOOD" and "chuyển tiếp" in rule
         elif case == "conflict":
             assert "mâu thuẫn" in pmf and state == "UNKNOWN"
         elif case == "wps":
             seen, condition, grade = indexed["WPS"]
-            assert "quảng bá" in seen and "PIN" in condition and grade == "UNKNOWN"
+            assert seen == "Phát hiện WPS" and "PIN" in condition and grade == "INFORMATIONAL"
         elif case == "open":
             assert indexed["Mã hóa"][2] == "POOR" and state == "NOT_APPLICABLE"
         elif case == "owe":
@@ -624,17 +747,17 @@ def test_criteria_match_observations_and_assessment_policy():
 
 
 @pytest.mark.parametrize("case,protection,gaps", [
-    ("pmf_off", ("WPA2-Personal", "PSK", "CCMP-128"), ("PMF", "ngắt kết nối")),
-    ("sae", ("WPA3-Personal", "SAE", "CCMP-128", "PMF"), ()),
-    ("wps", ("WPA2-Personal", "PSK", "PMF"), ()),
-    ("transition", ("WPA2", "PSK", "WPA3", "SAE"), ("PSK", "SAE")),
+    ("pmf_off", ("WPA2-Personal", "PSK", "CCMP-128"), ("PMF tùy chọn",)),
+    ("sae", ("WPA3-Personal", "SAE", "CCMP-128"), ()),
+    ("wps", ("WPA2-Personal", "PSK"), ()),
+    ("transition", ("WPA2", "PSK", "WPA3", "SAE"), ()),
     ("open", ("Mạng mở", "không mã hóa"), ("bị lộ",)),
     ("owe", ("OWE", "CCMP-128"), ("không xác thực danh tính",)),
     ("wpa_tkip", ("WPA1", "TKIP"), ("TKIP", "WPA1")),
     ("wep", ("WEP40",), ("WEP40",)),
     ("missing", ("Chưa xác định",), ()),
     ("conflict", ("WPA2-Personal",), ()),
-    ("pmf_mismatch", ("WPA3-Personal",), ("tùy chọn", "PMF")),
+    ("pmf_mismatch", ("WPA3-Personal",), ("bắt buộc", "PMF")),
 ])
 def test_link_review_names_mechanisms_and_only_observed_gaps(case, protection, gaps):
     from tests.test_scoped_assessment import fixture
@@ -651,7 +774,7 @@ def test_link_review_names_mechanisms_and_only_observed_gaps(case, protection, g
     assert "WPS" not in " ".join(limits)
 
 
-def test_mixed_profile_keeps_distinct_limitations_and_repeated_beacons_do_not_duplicate_them():
+def test_mixed_profile_highlights_wpa1_once_without_optional_pmf():
     from copy import deepcopy
     from tests.test_scoped_assessment import fixture
     from processing.scoped_assessment import mechanism_ledger
@@ -666,8 +789,7 @@ def test_mixed_profile_keeps_distinct_limitations_and_repeated_beacons_do_not_du
     intro = link_summary(ledger, evidence)
     assert all(term in intro for term in ("WPA1", "WPA2-Personal", "PSK", "CCMP-128"))
     limits = observed_gaps(ledger, evidence)
-    assert len(limits) == 2
-    assert any("PMF" in text for text in limits) and any("WPA1" in text for text in limits)
+    assert len(limits) == 1 and "WPA1" in limits[0] and "PMF" not in limits[0]
     assert "TKIP" not in intro + " ".join(limits)
 
 
@@ -720,3 +842,162 @@ def test_connected_policy_card_and_capture_review_are_independent(window, monkey
     view.refresh()
     assert view.cards[1].caption.cget("text") == "Mức rủi ro"
     assert "Mật khẩu Wi-Fi" not in view.views["ai"].text.get("1.0", "end")
+    assert not view.facts.view.text.get("1.0", "end").strip()
+
+
+def test_saved_wpa2_without_pmf_uses_current_rating_in_results_and_history(window):
+    from ai_core.decision import assemble
+    from application.wifi_evidence.service import WifiEvidenceService
+    from application.wifi_evidence.workflow import persist_assessment
+    from processing.methodology import CAPABILITY_POLICY, CAPABILITY_RUBRIC
+    from tests.test_scoped_assessment import decision
+    from tests.wifi_evidence.fixtures import BSSID, synthetic_assessment, synthetic_row
+
+    row = dict(synthetic_row(), **{"wlan.fixed.beacon": ["100"]})
+    data = WifiEvidenceService().build_evidence(synthetic_assessment([row]), BSSID)
+    data["compact"]["assessment_context"]["methodology"] = CAPABILITY_RUBRIC
+    folder = window.assessment_storage.location / "previous-policy"
+    folder.mkdir(parents=True)
+    persist_assessment(data, folder, "capture.pcapng", lambda stage: None)
+    payload = dict(evidence=data["compact"], knowledge=data["knowledge"])
+    report = assemble(**payload, decision=decision(payload, "protected_link"), model="synthetic-test",
+                      methodology_version=CAPABILITY_POLICY)
+    assert report["overall_risk"] == "LOW"
+    output = folder / "ai_output.json"
+    output.write_text(json.dumps(report))
+    window.latest_assessment = {"folder": folder}
+    window.show_page("Assessment Results")
+    page = window._pages["Assessment Results"]
+    assert [v.cget("text") for v in page.values[:2]] == ["Cần cải thiện", "Trung bình"]
+    assert "Rủi ro liên kết Trung bình" in " ".join(page.views["ai"].text.get("1.0", "end").split())
+    assert "AI chưa đưa ra kết luận" not in str(page.details["Căn cứ đánh giá"])
+    window.show_page("Assessment History")
+    history = window._pages["Assessment History"]
+    assert history.capture_table.item(str(folder), "values")[-1] == "Trung bình"
+    assert json.loads(output.read_text()) == report
+
+
+@pytest.mark.parametrize("conflicting,expected,filter_name", [
+    (False, "Thấp", "Theo tiêu chí LukaSec"),
+    (True, "—", "Chưa xếp mức"),
+])
+def test_risk_label_matches_history_and_keeps_model_output(window, conflicting, expected, filter_name):
+    from ai_core.decision import assemble
+    from application.wifi_evidence.service import WifiEvidenceService
+    from application.wifi_evidence.workflow import persist_assessment
+    from tests.test_scoped_assessment import decision
+    from tests.wifi_evidence.fixtures import BSSID, synthetic_assessment, synthetic_row
+
+    rows = [synthetic_row(pmfc="True", pmfr="False")]
+    if conflicting:
+        rows.append(synthetic_row(number=2, pmfc="True", pmfr="True"))
+    for row in rows:
+        row["wlan.fixed.beacon"] = ["100"]
+    data = WifiEvidenceService().build_evidence(synthetic_assessment(rows), BSSID)
+    folder = window.assessment_storage.location / "synthetic"
+    folder.mkdir(parents=True)
+    persist_assessment(data, folder, "capture.pcapng", lambda stage: None)
+    payload = dict(evidence=data["compact"], knowledge=data["knowledge"])
+    report = assemble(**payload, decision=decision(payload, "unresolved"), model="synthetic-test")
+    output = folder / "ai_output.json"
+    output.write_text(json.dumps(report))
+    window.show_page("Assessment History")
+    history = window._pages["Assessment History"]
+    for name in ("Đã xếp mức", "Chưa đánh giá", "Theo tiêu chí LukaSec", "Chưa xếp mức"):
+        history.capture_filter.set(name)
+        history.render_captures()
+        assert bool(history.capture_table.get_children()) == (name == filter_name or (name == "Đã xếp mức" and not conflicting))
+    history.capture_filter.set(filter_name)
+    history.render_captures()
+    assert history.capture_table.item(str(folder), "values")[-1] == expected
+    history.capture_table.selection_set(str(folder))
+    history.view_capture()
+    results = window._pages["Assessment Results"]
+    assert results.values[1].cget("text") == expected
+    basis = [text for text, _ in results.details["Căn cứ đánh giá"]]
+    assert basis.index("Các cơ chế quan sát được") < basis.index("Kết luận theo các tiêu chí")
+    assert basis[basis.index("Kết luận theo các tiêu chí") + 1] == "Mức rủi ro  ·  " + expected
+    assert ("Xem lý do" if conflicting else "theo tiêu chí LukaSec") in results.status.get()
+    text = " ".join(results.views["ai"].text.get("1.0", "end").split())
+    assert ("mâu thuẫn" if conflicting else "Theo tiêu chí của LukaSec") in text
+    assert text.index("Tiêu chí đánh giá") < text.index("Kết luận") < text.index(
+        "Chưa xếp mức rủi ro" if conflicting else "Rủi ro liên kết Thấp")
+    assert json.loads(output.read_text()) == report
+
+
+def test_link_risk_uses_observed_wpa1_when_akm_is_missing(window, monkeypatch):
+    from ai_core.decision import assemble, task
+    from gui.pages.results import COLORS
+    from tests.test_passphrase_policy import simulated_session
+    from tests.test_scoped_assessment import decision
+    from tests.wifi_evidence.fixtures import synthetic_row
+
+    row = {k: v for k, v in synthetic_row().items() if not k.startswith("wlan.rsn.")}
+    row["wlan.wfa.ie.wpa.version"] = ["1"]
+    for key in ("ucs", "mcs"):
+        row[f"wlan.wfa.ie.wpa.{key}.oui"] = ["00:50:f2"]
+        row[f"wlan.wfa.ie.wpa.{key}.type"] = ["4"]
+    folder = simulated_session(monkeypatch, window.assessment_storage.location, "demo-345", row=row)
+    payload = json.loads((folder / "ai_input.json").read_text())
+    choice = decision(payload, "unresolved")
+    choice["credential_action"] = task(**payload)[0]["credential_review"]["actions"][0]
+    report = assemble(**payload, decision=choice, model="synthetic-test")
+    output = folder / "ai_output.json"
+    output.write_text(json.dumps(report))
+
+    window.latest_assessment = {"folder": folder}
+    window.show_page("Assessment Results")
+    page = window._pages["Assessment Results"]
+    assert page.cards[1].caption.cget("text") == "Rủi ro liên kết"
+    assert page.values[1].cget("text") == "Cao"
+    assert page.values[1].cget("fg") == COLORS["HIGH"]
+    assert page.values[2].cget("text") == "Một phần"
+    assert "WPA1" in page.views["ai"].text.get("1.0", "end")
+    assert "WIFI-PROT-002" in str(page.details["Căn cứ đánh giá"])
+    assert json.loads(output.read_text()) == report
+    window.show_page("Assessment History")
+    history = window._pages["Assessment History"]
+    assert history.capture_table.item(str(folder), "values")[-1] == "Cao"
+
+
+@pytest.mark.parametrize("pmf,wording", [(True, "Đang dùng"), (False, "Không dùng"), (None, "Chưa xác minh")])
+def test_report_omits_usb_authentication_and_cipher_but_keeps_router_and_pmf(window, monkeypatch, pmf, wording):
+    from tests.test_connected_partial import verified
+    from tests.test_passphrase_policy import simulated_session
+    from tests.wifi_evidence.fixtures import synthetic_row
+
+    connection = verified()
+    connection["link"].update(pmf=pmf, cipher="GCMP-256", akm="SAE" if pmf else "PSK")
+    connection["link_diagnostics"] = {"pmf_source": "driver" if pmf is not None else "conflict",
+                                      "status_access": "read"}
+    row = synthetic_row(pmfc="True")
+    row["wlan.rsn.akms.type"] = ["2", "8"]
+    row["wlan.rsn.akms.oui"] = ["4012", "4012"]
+    folder = simulated_session(monkeypatch, window.assessment_storage.location, "demo-345",
+                               row=row, connection=connection)
+    window.latest_assessment = {"folder": folder}
+    window.show_page("Assessment Results")
+    page = window._pages["Assessment Results"]
+    details = page.facts.view.text.get("1.0", "end")
+    assert "Router quảng bá" in details and "PMF" not in details
+    assert "Phiên kết nối USB" not in details and "demo-345" not in details
+    assert "CCMP-128" in details and "PSK, SAE" in details
+    assert "GCMP-256" not in details and "GCMP-256" not in str(page.details)
+    assert "không đăng nhập" in str(page.details["Dữ liệu Wi-Fi"])
+    assert page.cards[2].caption.cget("text") == "Dữ liệu quảng bá"
+    assert page.values[2].cget("text") == "Đầy đủ"
+    assert page.values[0].cget("text") == "Tốt"
+    assert f"PMF của phiên USB · {wording}" in str(page.details["Dữ liệu Wi-Fi"])
+    assert "Nguồn kiểm tra PMF" in str(page.details["Dữ liệu Wi-Fi"])
+    basis = str(page.details["Căn cứ đánh giá"])
+    assert "PMF của router   ·   Đạt" in basis
+    assert "Thông số phiên kết nối USB" not in basis
+    indexed = {item[0]: item for item in page.views["criteria"].rows}
+    assert indexed["PMF của router"][-1] == "GOOD"
+    assert "PMF của phiên USB" not in indexed
+    assert "Xác thực và mã hóa USB" not in indexed and "Bảo mật phiên kết nối" not in indexed
+    assert {"Xác thực", "Mã hóa", "Mật khẩu Wi-Fi"} <= indexed.keys()
+    summary = page.views["ai"].text.get("1.0", "end")
+    assert "PMF của router" in summary and "PMF của phiên USB" not in summary
+    if pmf is None:
+        assert "không nhất quán" in str(page.details["Dữ liệu Wi-Fi"])

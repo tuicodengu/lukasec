@@ -27,7 +27,7 @@ case "${1:-}" in
         sudo apt-get install -y python3 python3-tk python3-venv tshark libgomp1
         python3 -m venv .venv
         .venv/bin/python -m pip install -r requirements.txt
-        echo 'Mở kết quả và nhập tệp bằng bash chay.sh --demo'
+        echo 'Xem kết quả đã lưu bằng bash chay.sh --demo'
         ;;
     "") exec bash scripts/setup_ubuntu.sh ;;
     *) echo 'Cách dùng: bash cai_dat.sh [--basic | --check | --ai [tệp ZIP] | --ai-cuda [tệp ZIP]]' >&2; exit 2 ;;

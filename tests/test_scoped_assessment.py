@@ -4,10 +4,11 @@ from types import SimpleNamespace
 import json
 import pytest
 from jsonschema import ValidationError
-from ai_core.decision import assemble, task
+from ai_core.decision import assemble, grounded_alternatives, task
 from ai_core.input import validate_ai_input
 from ai_core.providers.local_qwen import LocalQwenAnalyzer
 from application.wifi_evidence.service import WifiEvidenceService
+from application.wifi_evidence.library import risk_reference
 from processing.scoped_assessment import mechanism_ledger, ABSTAIN
 from processing.validate_ai_output import validate_ai_output
 from tests.wifi_evidence.fixtures import BSSID, synthetic_row, synthetic_assessment
@@ -17,16 +18,16 @@ from tests.test_connected_partial import verified, AP
 EXPECT = {
     "open": ("POOR","open_link","HIGH"), "wep": ("POOR","obsolete_data","HIGH"),
     "wpa_tkip": ("POOR","obsolete_data","HIGH"), "mixed": ("POOR","legacy_option","MEDIUM"),
-    "wpa2_ccmp": ("GOOD","protected_link","LOW"), "pmf_off": ("NEEDS_IMPROVEMENT","protected_link","LOW"),
-    "wps": ("GOOD","protected_link","LOW"), "transition": ("NEEDS_IMPROVEMENT","protected_link","LOW"),
-    "sae": ("GOOD","protected_link","LOW"), "owe": ("NEEDS_IMPROVEMENT","unresolved",ABSTAIN),
+    "wpa2_ccmp": ("GOOD","protected_link","LOW"), "pmf_off": ("NEEDS_IMPROVEMENT","wpa2_no_pmf","MEDIUM"),
+    "wps": ("GOOD","protected_link","LOW"), "transition": ("GOOD","protected_link","LOW"),
+    "sae": ("EXCELLENT","protected_link","LOW"), "owe": ("NEEDS_IMPROVEMENT","unresolved",ABSTAIN),
     "missing": ("UNKNOWN","unresolved",ABSTAIN), "conflict": ("UNKNOWN","unresolved",ABSTAIN),
     "pmf_mismatch": ("NEEDS_IMPROVEMENT","pmf_gap","MEDIUM"),
 }
 
 
-def fixture(case):
-    row = synthetic_row(pmfc="True",pmfr="True",wps=case=="wps")
+def fixture(case, *, wps=False):
+    row = synthetic_row(pmfc="True",pmfr="True",wps=wps or case=="wps")
     row["wlan.fixed.beacon"] = ["100"]
     if case in ("open","wpa_tkip","missing"):
         row = {k:v for k,v in row.items() if not k.startswith("wlan.rsn.")}
@@ -67,6 +68,59 @@ def decision(payload, key):
                 synthesis="Review only the sampled profile within its stated scope.")
 
 
+@pytest.mark.parametrize("with_wpa2", [False, True])
+def test_wpa1_is_poor_even_with_ccmp_and_no_tkip(with_wpa2):
+    row = synthetic_row(pmfc="True", pmfr="True")
+    row["wlan.fixed.beacon"] = ["100"]
+    if not with_wpa2:
+        row = {k: v for k, v in row.items() if not k.startswith("wlan.rsn.")}
+    row["wlan.wfa.ie.wpa.version"] = ["1"]
+    for key, selector in (("ucs", "4"), ("mcs", "4"), ("akms", "2")):
+        row[f"wlan.wfa.ie.wpa.{key}.oui"] = ["00:50:f2"]
+        row[f"wlan.wfa.ie.wpa.{key}.type"] = [selector]
+    evidence = WifiEvidenceService().build_evidence(synthetic_assessment([row]), BSSID)["compact"]
+    ledger = mechanism_ledger(evidence)
+    checks = {r["criterion"]: r for r in ledger["criteria"]}
+    assert "CCMP" in checks["Encryption"]["observation"] and "TKIP" not in str(checks)
+    assert ("WPA2" in checks["Protocol"]["observation"]) == with_wpa2
+    assert ledger["configuration"] == checks["Protocol"]["status"] == "POOR"
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_wpa1_tkip_with_wpa2_ccmp_remains_medium_in_both_rating_paths(partial):
+    row = synthetic_row()
+    if not partial:
+        row["wlan.fixed.beacon"] = ["100"]
+    row["wlan.wfa.ie.wpa.version"] = ["1"]
+    for key in ("ucs", "mcs", "akms"):
+        row[f"wlan.wfa.ie.wpa.{key}.oui"] = ["00:50:f2"]
+        row[f"wlan.wfa.ie.wpa.{key}.type"] = ["2"]
+    data = WifiEvidenceService().build_evidence(synthetic_assessment([row]), BSSID)
+    evidence = data["compact"]
+    payload = dict(evidence=evidence, knowledge=data["knowledge"])
+    ledger = mechanism_ledger(evidence)
+    assert ledger["configuration"] == "POOR"
+    enc = next(c["observation"] for c in ledger["criteria"] if c["criterion"] == "Encryption")
+    assert "CCMP" in enc and "TKIP" in enc
+    scenario = "unresolved" if partial else "legacy_option"
+    output = assemble(**payload, decision=decision(payload, scenario), model="fixture")
+    validate_ai_output(output, **payload)
+    ref = risk_reference(output, ledger, evidence, data["full"]["extensions"]["evidence_quality"])
+    assert (ref.level if ref else output["overall_risk"]) == "MEDIUM"
+    assert bool(ref) == partial
+
+
+def test_pmf_fallback_sentences_describe_management_protection_only():
+    payload = fixture("pmf_off")
+    ledger = mechanism_ledger(payload["evidence"])
+    for text in grounded_alternatives(ledger, "wpa2_no_pmf"):
+        choice = dict(decision(payload, "wpa2_no_pmf"), synthesis=text)
+        output = assemble(**payload, decision=choice, model="fixture")
+        validate_ai_output(output, **payload)
+        assert output["synthesis_mode"] == "extractive" and output["overall_risk"] == "MEDIUM"
+        assert "PMF" in text and "WPA2" in text
+
+
 @pytest.mark.parametrize("case", list(EXPECT))
 def test_scoped_contract(case):
     payload = fixture(case)
@@ -80,7 +134,7 @@ def test_scoped_contract(case):
     if risk == "LOW":
         assert not doc["findings"] and doc["positive_findings"] and doc["scenario"]["evidence_refs"]
     if case == "wps":
-        assert next(r for r in doc["criteria"] if r["criterion"]=="WPS")["status"] == "UNKNOWN"
+        assert next(r for r in doc["criteria"] if r["criterion"]=="WPS")["status"] == "INFORMATIONAL"
     if case == "mixed":
         assert "TKIP" not in json.dumps(doc)
     if case == "owe":
@@ -124,12 +178,14 @@ def test_invalid_scenario_and_invented_claims_are_blocked():
     payload = fixture("pmf_off")
     for text in ("The password is weak.", "WPS PIN is enabled.", "The device supports SAE.",
                  "PMF is required.", "A firmware vulnerability was observed.", "There is no risk."):
-        bad = decision(payload,"protected_link")
+        bad = decision(payload,"wpa2_no_pmf")
         bad["synthesis"] = text
         with pytest.raises(ValueError):
             assemble(**payload,decision=bad,model="fixture")
     with pytest.raises(ValidationError):
         assemble(**payload,decision=decision(payload,"open_link"),model="fixture")
+    with pytest.raises(ValidationError):
+        assemble(**payload,decision=decision(payload,"protected_link"),model="fixture")
     assert assemble(**payload,decision=decision(payload,"unresolved"),model="fixture")["overall_risk"] == ABSTAIN
 
 

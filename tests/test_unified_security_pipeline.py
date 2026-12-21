@@ -14,7 +14,7 @@ from ai_core.prompt import ASSESSMENT_SYSTEM as SYSTEM
 from ai_core.decision import task, assemble
 from ai_core.providers.openai_compatible import CaptureOpenAIAnalyzer
 from application.wifi_evidence.service import WifiEvidenceService
-from application.wifi_evidence.workflow import analyze_saved, save_import
+from application.wifi_evidence.workflow import analyze_saved, save_capture
 from collector.security import extract
 from knowledge_base.retriever import retrieve_knowledge
 from processing.technical_rules import profiles
@@ -223,7 +223,7 @@ def test_priority_capture_replay(tmp_path):
     assert l["compact"]["observations"]["negotiated_security"]["status"] == "unknown"
     assert {"password_strength", "firmware", "wps_pin_enabled"} <= {
         field for group in l["compact"]["missing_information"] for field in group["fields"]}
-    saved = save_import(i, path, root=tmp_path)
+    saved = save_capture(i, path, root=tmp_path)
     payload = json.loads((saved["folder"] / "ai_input.json").read_text())
     validate_ai_input(payload, require_context=True)
     assert payload == dict(evidence=i["compact"], knowledge=i["knowledge"])

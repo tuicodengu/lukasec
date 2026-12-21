@@ -12,14 +12,15 @@ from tests.test_review_vietnamese import ready, feature
 
 
 def test_full_coverage_does_not_imply_any_severity():
-    for record, expected, headline in [
-        (ready(), "NO_FINDINGS", "Có khuyến nghị"),
-        (ready(pmf=(True, True)), "NO_FINDINGS", "Chưa phát hiện rủi ro"),
-        (ready(wpa=1), "HIGH", "Cao"),
+    for record, expected, headline, count in [
+        (ready(), "NO_FINDINGS", "Chưa phát hiện rủi ro", 8),
+        (ready(pmf=(True, True)), "NO_FINDINGS", "Chưa phát hiện rủi ro", 8),
+        (ready(pmf=(False, False)), "MEDIUM", "Trung bình", 8),
+        (ready(wpa=1), "MEDIUM", "Trung bình", 7),
     ]:
         review = review_rating(record)
         assert review.risk == expected and review.headline == headline
-        assert review.coverage.count == review.coverage.total == 8
+        assert review.coverage.count == review.coverage.total == count
         assert review.coverage.gaps == []
 
 
@@ -33,9 +34,9 @@ def test_aggregate_variants_once_and_do_not_fill_missing_fields_from_another():
     other["observation_count"] = 99
     record["advertised_security"].append(other)
     review = review_rating(record, quality={"advertisement_count": 299})
-    assert review.guidance == ("PMF", "WPS")
+    assert review.guidance == ("WPS",)
     assert review.coverage.count == 8 and "299" in review.coverage.checks[0].detail
-    assert review_rating(record, declarations={"wps_pin_enabled": False}).guidance == ("PMF",)
+    assert review_rating(record, declarations={"wps_pin_enabled": False}).guidance == ()
     other["features"]["group_cipher"] = feature(None)
     partial = review_rating(record)
     assert partial.coverage.count == 7 and partial.risk == "INSUFFICIENT_EVIDENCE"
@@ -54,7 +55,7 @@ def test_describe_incomplete_or_inconsistent_records(quality, fragment):
     record = ready()
     record["advertised_security"][0]["observation_count"] = 12
     review = review_rating(record, quality=quality)
-    assert review.risk == "INSUFFICIENT_EVIDENCE" and review.coverage.count < 8
+    assert review.risk == "INSUFFICIENT_EVIDENCE" and review.coverage.count < review.coverage.total
     assert fragment in " ".join(review.missing)
 
 

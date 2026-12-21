@@ -50,6 +50,7 @@ def calculate_network_risk(
     authentication: str,
     encryption: str,
     wps_enabled: bool = False,
+    unauthorized_wps_enrollment_confirmed: bool = False,
     weak_configuration: bool = False,
     suspicious_condition: bool = False,
     unknown_device_count: int = 0,
@@ -100,8 +101,10 @@ def calculate_network_risk(
         pass  # CCMP/AES is the modern, expected cipher — no penalty.
 
     # --- Optional heuristics --------------------------------------------------------
-    if wps_enabled:
-        factors.append(RiskFactor("WPS enabled", 20))
+    # Keep wps_enabled as a compatibility input. Neither its presence nor a
+    # generic suspicious condition establishes unauthorized enrollment.
+    if unauthorized_wps_enrollment_confirmed is True:
+        factors.append(RiskFactor("Confirmed unauthorized WPS enrollment", MEDIUM_MAX + 1))
     if weak_configuration:
         factors.append(RiskFactor("Weak configuration detected", 15))
     if suspicious_condition:
@@ -123,8 +126,7 @@ def calculate_network_risk(
     factors.extend(device_factors)
 
     if config_score <= LOW_MAX:
-        # The network's OWN configuration (authentication, encryption,
-        # WPS, etc.) is already secure enough to be LOW on its own —
+        # The network's own configuration is rated LOW on its own —
         # unidentified/suspicious devices are a signal worth
         # investigating, but they should not by themselves push a
         # securely-configured network into MEDIUM or HIGH. If the

@@ -48,6 +48,17 @@ def extract(row, unsupported=()):
     result['security_protocol']=feature(protocols or None,['wlan.rsn.version','wlan.wfa.ie.wpa.version'])
     captured, original = (number(first(row, key)) for key in ("frame.cap_len", "frame.len"))
     damaged = "_ws.malformed" in row or (captured is not None and original is not None and captured < original)
+    # Some TShark versions expose the RSN capabilities word but omit the two
+    # decoded fields. Use only a single intact RSNE and keep the original source.
+    caps = result["rsn_capabilities"]["value"]
+    if (not damaged and result["rsn_version"]["value"] == 1 and caps is not None and 0 <= caps <= 0xffff
+            and len(row[FIELDS["rsn_capabilities"]]) == 1 and len(row[FIELDS["rsn_version"]]) == 1):
+        for name, mask in (("pmf_capable", 0x80), ("pmf_required", 0x40)):
+            value = bool(caps & mask)
+            if FIELDS[name] not in row:
+                result[name] = feature(value, [FIELDS["rsn_capabilities"]])
+            elif result[name]["value"] != value or len(row[FIELDS[name]]) != 1:
+                result[name] = feature(fields=[FIELDS[name], FIELDS["rsn_capabilities"]])
     for item in result.values():
         if item["status"] == "unknown":
             fields = item["fields"]

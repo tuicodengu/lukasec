@@ -1,7 +1,7 @@
 """Explain completeness of a saved record. No device access or risk scoring."""
 from dataclasses import dataclass
 
-from processing.technical_rules import known, selectors
+from processing.technical_rules import advisory_pmf, grade_wpa2_capability, known, selectors
 
 
 @dataclass(frozen=True)
@@ -112,9 +112,16 @@ def coverage(evidence, quality, state, variants, conflicts, profiles, incomplete
     for key, title in (("akm_suites", "Kiểu xác thực"), ("pairwise_ciphers", "Mã hóa riêng"),
                        ("group_cipher", "Mã hóa nhóm")):
         add(title, _names(fs, key), incomplete.get(key), not open_only)
-    pmf = {("Bắt buộc" if known(f, "pmf_required") else "Tùy chọn" if known(f, "pmf_capable")
-            else "Không ghi nhận hỗ trợ") for f in fs}
+    pmf = set()
+    for f in fs:
+        if advisory_pmf(f) and not grade_wpa2_capability(f):
+            continue
+        capable, required = known(f, "pmf_capable"), known(f, "pmf_required")
+        if capable is True:
+            pmf.add({True: "Bắt buộc", False: "Tùy chọn", None: "Có hỗ trợ"}[required])
+        else:
+            pmf.add("Không quảng bá PMF" if capable is False else "Chưa xác minh")
     add("Bảo vệ khung quản lý", ", ".join(sorted(pmf)), incomplete.get("pmf"),
-        not open_only and set(profiles) != {"OWE"})
+        bool(pmf) and not open_only and set(profiles) != {"OWE"})
     return Coverage(tuple(checks), only, conflict, link_fields, verified,
                     verified and link.get("stability") == "held_during_sample")

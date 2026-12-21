@@ -222,7 +222,8 @@ def validate_output(data, capture, target=None, cancel=None):
             raise ValueError('Output capture does not contain the selected target')
 
 
-def assess(adapter, ap, cancel, report, duration=60, *, root=None, auto_analyze=False, connected_request=None, decide_partial=None):
+def assess(adapter, ap, cancel, report, duration=60, *, root=None, auto_analyze=False,
+           connected_request=None, decide_partial=None, retry_password=None):
     try:
         if adapter["bus"] != "USB" or adapter["id"] != ap.interface_id:
             raise ValueError("Scan again with the selected USB adapter")
@@ -230,7 +231,8 @@ def assess(adapter, ap, cancel, report, duration=60, *, root=None, auto_analyze=
         with exclusive_usb(adapter["id"]):
             for retry in range(2):
                 try:
-                    result = _assess(adapter, ap, cancel, report, duration, root, connected_request, decide_partial)
+                    result = _assess(adapter, ap, cancel, report, duration, root, connected_request,
+                                     decide_partial, retry_password)
                     break
                 except RetryCollectionRequested:
                     if retry: raise InterruptedError('Collection retry limit reached; attempts retained')
@@ -256,7 +258,35 @@ def analyze_local_result(result, cancel, report):
     return result
 
 
-def _assess(adapter, ap, cancel, report, duration, root, connected_request, decide_partial=None):
+def _auth_unconfirmed(result):
+    return (result["outcome"] == "authentication_unconfirmed"
+            and result["status"] == "incomplete" and result["link"] is None)
+
+
+def _connect_for_assessment(adapter, ap, cancel, attempt, request, retry_password):
+    """Reuse the captured evidence. Each new connection requires a fresh dialog submission."""
+    while True:
+        attempt.stage("Connecting selected USB to the confirmed AP")
+        has_password = bool(request.secret)
+        policy = check_passphrase(request.secret)
+        try:
+            connected = connect_usb(adapter, ap, request, cancel)
+        finally:
+            request.take_secret()
+        if connected["link"] and connected["link"]["bssid"] != ap.bssid.lower():
+            return connected_failed("bssid_or_channel_mismatch")
+        if not (has_password and retry_password and _auth_unconfirmed(connected)):
+            link = connected["link"]
+            if (policy and link and connected["outcome"] == "verified"
+                    and personal_auth_confirmed(link, connected.get("personal_profile_verified"))):
+                connected["passphrase_check"] = policy
+            return connected
+        attempt.stage("Đang chờ nhập lại mật khẩu Wi-Fi…")
+        if retry_password() is not True or not request.secret or cancel.is_set():
+            raise InterruptedError("Đã hủy kết nối Wi-Fi.")
+
+
+def _assess(adapter, ap, cancel, report, duration, root, connected_request, decide_partial=None, retry_password=None):
     mode = "Connected" if connected_request is not None else "Passive"
     with AssessmentAttempt(root, ap.ssid, ap.ssid == "", cancel, report, "live_capture", mode=mode) as attempt:
         attempt.stage("Preparing Capture")
@@ -298,29 +328,18 @@ def _assess(adapter, ap, cancel, report, duration, root, connected_request, deci
             choice=decide_partial('passive_unavailable')
             if choice=='retry': raise RetryCollectionRequested('Retry requested; previous attempt retained')
             if choice!='partial': raise InterruptedError('Complete evidence unavailable; Partial was not accepted')
-        connected = policy = None
+        connected = None
         if connected_request is not None:
-            attempt.stage("Connecting selected USB to the confirmed AP")
-            # The worker consumes and clears the secret. Keep only a category in memory,
-            # publish it only once this very association and its authentication are verified.
-            policy = check_passphrase(connected_request.secret)
-            connected = connect_usb(adapter, ap, connected_request, cancel)
-            if connected["link"] and connected["link"]["bssid"] != ap.bssid.lower():
-                connected = connected_failed("bssid_or_channel_mismatch")
+            connected = _connect_for_assessment(adapter, ap, cancel, attempt, connected_request, retry_password)
         fallback = False
         if connected is not None and (connected["status"] != "completed" or connected["outcome"] != "verified"):
             fallback = (not passive_failure and connected_request.allow_passive_fallback
-                        and connected["outcome"] == "authentication_unconfirmed"
-                        and connected["status"] == "incomplete" and connected["link"] is None)
+                        and _auth_unconfirmed(connected))
             if not fallback:
                 reason = passive_failure["reason"] if passive_failure else "Complete Assessment not published; evidence retained."
                 raise ValueError(f"Connected evidence unavailable: {connected['outcome']}; {reason}")
             attempt.stage("Chưa xác thực được kết nối · Đang kiểm tra dữ liệu thụ động…")
             connected = None
-        if connected and policy and (link := connected.get("link")):
-            # Do not fill in an unknown negotiated suite from advertised capabilities.
-            if personal_auth_confirmed(link, connected.get("personal_profile_verified")):
-                connected["passphrase_check"] = policy
         if passive_failure:
             if not connected["link"]:
                 raise ValueError(f'Passive evidence unavailable during {passive_failure["stage"]}: '
@@ -343,13 +362,13 @@ def _assess(adapter, ap, cancel, report, duration, root, connected_request, deci
     return result
 
 
-def save_import(data, source, *, root=None, cancel=None):
-    """Store a private replay bundle for a selected AP from an imported capture."""
+def save_capture(data, source, *, root=None, cancel=None):
+    """Store a private replay bundle for a capture that was collected separately."""
     source = Path(source)
     ssid = data["full"]["target_network"]["ssid"]
     with AssessmentAttempt(root, ssid.get("value"), ssid.get("status") == "hidden",
-                           cancel, lambda stage: None, "import_capture") as attempt:
-        attempt.stage("Copying imported capture")
+                           cancel, lambda stage: None, data["compact"]["assessment_context"]["acquisition_source"]) as attempt:
+        attempt.stage("Copying capture")
         with source.open("rb") as stream:
             name = "capture.pcapng" if stream.read(4) == b"\x0a\x0d\x0d\x0a" else "capture.pcap"
             stream.seek(0)

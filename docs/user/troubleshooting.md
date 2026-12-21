@@ -1,12 +1,13 @@
 # Troubleshooting và giới hạn V2
 
-## Wi-Fi và import
+## Wi-Fi và cấu hình nhập tay
 
 Bật Wi-Fi/WLANAutoConfig/WindowsLocationaccess nếuNativebịdenied. Allinterfaces choNetshfallback; selectedinterfaceNativekhôngâmthầmtrộndữliệukhácinterface. Signalquality%khácRSSIdBm;khôngdùnghiệunăngđểtăngrisk.
 
 LầnnàyNative20/Netshraw20parsed20. LịchsửcũcóNetsh1 với freshnesscache_or_unspecified, nhưngkhôngcórawoutputcũ;khôngkếtluậnparserbug. Netshhiệnbáorõnguồn/cachevàwarningnếuchỉ1record. Localechưahỗtrợ→Unknown,khôngtựOpen.
 
-ManualTarget0evidence:chưathêmconfiglàbìnhthường. DùngManualInput/ImportData,previewrồiconfirm. Import0evidencecóbáotargetmismatch/no records;unknownkhôngtựthànhsafe. TSharkkhôngcó/EthernetcapturekhôngRSN→dùngCSV/JSON/manual.
+Hồ sơ tạo thủ công chưa có bằng chứng cho đến khi bạn chọn **Nhập tay**, điền thông số đã biết rồi xác nhận.
+
 
 ## AI
 

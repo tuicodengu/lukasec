@@ -25,10 +25,13 @@ def test_wpa3_is_low_risk():
     assert result.score == 0
 
 
-def test_wps_adds_points():
+def test_wps_alone_never_adds_points_or_crosses_high_threshold():
     baseline = calculate_network_risk(authentication="WPA2", encryption="CCMP")
     with_wps = calculate_network_risk(authentication="WPA2", encryption="CCMP", wps_enabled=True)
-    assert with_wps.score == baseline.score + 20
+    assert with_wps == baseline
+    assert calculate_network_risk(authentication="Open", encryption="TKIP", wps_enabled=True).level == "MEDIUM"
+    assert calculate_network_risk(authentication="WPA2", encryption="CCMP",
+                                  unauthorized_wps_enrollment_confirmed="true").level == "LOW"
 
 
 def test_score_never_exceeds_max():

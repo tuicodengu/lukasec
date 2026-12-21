@@ -1,7 +1,11 @@
 """Variant-local checks describing advertised evidence without rating risk."""
+from processing.methodology import POLICY, PREVIOUS_POLICY, VERSION
 
 CIPHERS = ("pairwise_ciphers", "group_cipher", "group_management_cipher",
            "wpa_pairwise_ciphers", "wpa_group_cipher")
+DATA_CIPHERS = tuple(k for k in CIPHERS if k != "group_management_cipher")
+LEGACY = {"TKIP", "WEP40", "WEP104"}
+WPA2 = {"wifi.wpa2_personal", "wifi.wpa2_enterprise"}
 AKMS = ("akm_suites", "wpa_akm_suites")
 PMF = ("pmf_capable", "pmf_required")
 FAMILIES = {
@@ -58,7 +62,30 @@ def profiles(features):
     return sorted(candidates)
 
 
-def technical_rules(compact):
+def legacy_fields(features):
+    fields = [key for key in DATA_CIPHERS if selectors(features, (key,)) & LEGACY]
+    if known(features, "wpa_version") == 1:
+        fields.append("wpa_version")
+    return fields
+
+
+def grade_wpa2_capability(features):
+    """Check MFPC for an identified WPA2 offer without legacy alternatives."""
+    modes = profiles(features)
+    return len(modes) == 1 and modes[0] in WPA2 and not legacy_fields(features)
+
+
+def advisory_pmf(features):
+    """Identify WPA2 profiles where PMF is optional under the protocol."""
+    modes = set(profiles(features)) - {"wifi.wpa", "wifi.wep"}
+    if len(modes) != 1 or not modes <= {"wifi.wpa2_personal", "wifi.wpa2_enterprise"}:
+        return False
+    if any(features.get(field, {}).get("reason") == "malformed" for field in PMF):
+        return False
+    return not (known(features, "pmf_capable") is False and known(features, "pmf_required") is True)
+
+
+def technical_rules(compact, *, methodology_version=POLICY):
     checks = []
     for variant in compact.get("advertised_security", []):
         evidence_id = variant["evidence_id"]
@@ -85,7 +112,9 @@ def technical_rules(compact):
                  "Conditional comparison to WPA3-Personal Transition base RSNE bits. "
                  "RSN Override, certification, band-specific compliance and negotiation are not established.",
                  knowledge_refs=["wifi.transition", "wifi.pmf"])
-        if ("wifi.wpa2_personal" in candidates and type(capable) is bool and type(required) is bool
+        # Preserve the exact checks in archived envelopes. New records use observe.pmf only on WPA2.
+        if (methodology_version in (VERSION, PREVIOUS_POLICY) and "wifi.wpa2_personal" in candidates
+                and type(capable) is bool and type(required) is bool
                 and (capable or not required)):
             emit("pmf.wpa2_hardening", "hardening", "consider" if not required else "observed", PMF,
                  "Evaluate PMF compatibility before changing configuration", knowledge_refs=["wifi.pmf"])
